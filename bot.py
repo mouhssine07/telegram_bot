@@ -55,6 +55,7 @@ ADD_LABEL = "🧺 زيد للسلة"
 CART_LABEL = "🧺 السلة ديالي"
 PIN_COMMANDS = {"/pin-pannel", "/pin-panel", "/pin_pannel", "/pin_panel"}
 UPDATE_COMMANDS = {"/update-pannel", "/update-panel", "/update_pannel", "/update_panel"}
+TARGET_COMMANDS = {command + separator + "target" for command in UPDATE_COMMANDS for separator in "-_"}
 POST_NOT_FOUND = "post-not-found"
 POST_UPDATE_INTERVAL = 3  # Seconds between products, to stay within Telegram's limits.
 DETAIL_FIELDS = {"name": "السميّة كاملة", "phone": "نمرة التيليفون", "city": "المدينة",
@@ -627,7 +628,10 @@ def edit_published_product(chat_id, command, products, db, bot_username):
         with db:
             db.execute("DELETE FROM missing_posts WHERE sku=?", (sku,))
         send(chat_id, f"✅ تم تحديث المنشور. المنتج: {sku}\n{products[sku]['name']} — {products[sku]['price_dh']} DH\n"
-             f"لإدارة المنتج: /products. للتحديث لاحقًا: /edit {sku} أو نفس رابط المنشور.")
+             f"لإدارة المنتج: /products. للتحديث لاحقًا: /edit {sku} أو نفس رابط المنشور."
+             + ("\nهادا ألبوم: تيليجرام ما كيقبلش الأزرار تحتو، داكشي علاش فيه غير الرابط ديال السلة."
+                if db.execute("SELECT 1 FROM channel_products WHERE sku=? AND message_id=? AND album_id IS NOT NULL",
+                              (sku, int(re.search(r"/([0-9]+)(?:\?single)?$", parts[-1])[1]))).fetchone() else ""))
         return
     if len(parts) not in (2, 3):
         send(chat_id, "لاستيراد منشور وتنسيقه: أرسل /edit متبوعًا برابطه. لتطبيق تفاصيل المنتج المحفوظة: /edit متبوعًا برمز المنتج.\n"
@@ -791,6 +795,21 @@ def link_post(db, product, bot_username, channel_id, message_id, kind="photo", a
         db.execute("DELETE FROM missing_posts WHERE sku=?", (product["sku"],))
 
 
+def update_target_posts(chat_id, raw, products, db, bot_username):
+    """Import or relink specific channel posts by link and give them the current layout."""
+    arguments = [re.sub(r"^(?:https?://)?(?=t\.me/)", "https://", value) for value in raw.split()[1:]]
+    links = list(dict.fromkeys(value for value in arguments if value.startswith("https://")))
+    if len(links) == len(set(arguments)) and 1 <= len(links) <= 10:
+        for link in links:
+            edit_published_product(chat_id, "/edit " + link, products, db, bot_username)
+    elif len(arguments) == 2 and links == arguments[1:]:
+        edit_published_product(chat_id, f"/edit {arguments[0]} {links[0]}", products, db, bot_username)
+    else:
+        send(chat_id, "صيفط /update-pannel-target ومن بعد رابط المنشور (حتى لـ 10 روابط فمرة).\n"
+             "مثال: /update-pannel-target https://t.me/yourchannel/123\n"
+             "إلا بغيتي تربطو بمنتج محدد: /update-pannel-target p0072 https://t.me/yourchannel/123")
+
+
 def recover_original_post(db, product, bot_username):
     """Use the channel post a product was originally imported from, when its recorded copy is gone."""
     origins = [row["origin_key"].split(":") for row in db.execute(
@@ -918,7 +937,7 @@ def process_post_updates(db, products, bot_username, now=None):
         send(done[0]["actor_chat_id"], f"🔎 المنشور ديالهم ما لقيناهش فالقناة ({len(lost)}):\n" + "\n".join(
             f"{row['sku']} — {products.get(row['sku'], {}).get('name', '')[:60]}" for row in lost[offset:offset + 30])
             + "\n\nإلا كان المنشور باقي فالقناة، حوّلو (Forward) للبوت وغادي نربطوه ونحدثوه. "
-            "ولا صيفط /edit ومن بعد رمز المنتج ومن بعد رابط المنشور.")
+            "ولا صيفط /update-pannel-target ومن بعد رابط المنشور.")
     with db:
         db.execute("DELETE FROM post_update_jobs")
 
@@ -1297,6 +1316,13 @@ def handle_text(message: dict, products: dict, db: sqlite3.Connection, bot_usern
             return
         admin.clear_editor(db, chat_id)
         pin_cart_message(chat_id, db, bot_username)
+        return
+    if raw.lower().split(maxsplit=1)[:1] and raw.lower().split(maxsplit=1)[0] in TARGET_COMMANDS:
+        if not admin.is_admin(db, ADMIN_CHAT_ID, chat_id):
+            send(chat_id, "هاد الأمر غير للمسؤول.")
+            return
+        admin.clear_editor(db, chat_id)
+        update_target_posts(chat_id, raw, products, db, bot_username)
         return
     if raw.lower() in UPDATE_COMMANDS:
         if not admin.is_admin(db, ADMIN_CHAT_ID, chat_id):

@@ -121,6 +121,46 @@ class MissingPostTests(BotTestCase):
         self.assertEqual(self.lost(), [])
         self.assertEqual(set(self.products), {"p0001", "p0072"})
 
+    def test_target_command_relinks_or_imports_each_link_with_buttons(self):
+        self.update_all()
+        captions = {812: "Gold watch\nSteel\n150 DH", 813: "Silver watch\n90 DH"}
+        def telegram(method, data=None, timeout=15):
+            result = self.telegram(method, data, timeout)
+            if method == "forwardMessage":
+                return {"message_id": 1, "photo": [{"file_id": "f"}], "caption": captions[data["message_id"]]}
+            return result
+        self.bot.api = telegram
+        self.calls.clear()
+        self.text(999, "/update-pannel-target https://t.me/channel/812 t.me/channel/813")
+        self.assertEqual(self.edited(), [812, 813])
+        edits = [data for method, data in self.calls if method == "editMessageCaption"]
+        for data, sku in zip(edits, ("p0072", "p0002")):
+            for button in ("c:-1:", "c:1:", "c:5:"):
+                self.assertIn(button + sku, data["reply_markup"])
+        self.assertEqual(set(self.products), {"p0001", "p0002", "p0072"})
+        self.assertEqual(self.lost(), [])
+        self.text(999, "/update_panel_target https://t.me/channel/813")
+        self.assertEqual(len(self.products), 3)
+
+    def test_target_command_accepts_code_and_explains_albums(self):
+        self.update_all()
+        def telegram(method, data=None, timeout=15):
+            result = self.telegram(method, data, timeout)
+            return {**result, "media_group_id": "g"} if method == "forwardMessage" else result
+        self.bot.api = telegram
+        self.text(999, "/update-pannel-target p0072 https://t.me/channel/812")
+        self.assertEqual(self.db.execute("SELECT sku FROM channel_products").fetchone()[0], "p0072")
+        self.assertIn("هادا ألبوم", self.calls[-1][1]["text"])
+
+    def test_target_command_rejects_customers_and_bad_arguments(self):
+        self.text(101, "/update-pannel-target https://t.me/channel/812")
+        for arguments in ("", " p0072", " p0072 p0001", " https://t.me/other/812",
+                          "".join(f" https://t.me/channel/{number}" for number in range(1, 12))):
+            self.text(999, "/update-pannel-target" + arguments)
+        self.assertEqual(self.edited(), [])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM channel_products").fetchone()[0], 0)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM post_update_jobs").fetchone()[0], 0)
+
     def test_failed_relink_changes_nothing(self):
         self.update_all()
         self.gone.add(812)

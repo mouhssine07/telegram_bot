@@ -80,6 +80,7 @@ You can also edit `products.json` to set the SKU, name, description, and **unit 
 | `/edit SKU` | Owner/team: update all recorded posts for this product in the configured channel, using its saved catalog details. No reply needed. |
 | `/pin-pannel` or `/pin_panel` | Owner/team: publish, update and pin the cart message in the channel. |
 | `/update-pannel` or `/update_panel` | Owner/team: update every recorded channel post with the current layout and cart buttons. Runs in the background and reports when finished. |
+| `/update-pannel-target LINK` | Owner/team: same as `/edit LINK`, for up to 10 links at once. Also accepts `SKU LINK`. `/update_panel_target` works too. |
 | `/edit TELEGRAM_POST_LINK` | Owner/team: read a channel product post, import it under an automatic SKU, and apply LuxeVista formatting in place. Works for supported posts published manually too. |
 | `/edit SKU TELEGRAM_POST_LINK` | Owner/team: repair a single publication's caption reference and edit the actual post. Use Copy Link on the album photo carrying the caption. |
 | `/stock SKU` | Admin: see the current stock quantity, or whether stock is not tracked yet. |
