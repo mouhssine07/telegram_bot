@@ -2,7 +2,6 @@
 
 import json
 import re
-import time
 import uuid
 
 import shop_updates as shop
@@ -11,13 +10,6 @@ import shop_updates as shop
 STATUSES = {"new": "🆕 جديد / إعادة فتح", "confirmed": "✅ مؤكد", "shipped": "🚚 تم الشحن",
             "delivered": "📦 تم التسليم", "cancelled": "❌ ملغى"}
 RELEASED = "released"
-# Statuses that send the customer a message: (headline, closing line).
-CUSTOMER_MESSAGES = {
-    "confirmed": ("✅ تأكد الطلب ديالك #{id}", "شكرا بزاف على الثقة فـ LuxeVista. غادي نتاصلو بيك على التوصيل."),
-    "shipped": ("🚚 الطلب ديالك #{id} تصيفط", "السلعة ديالك راها فالطريق ليك."),
-    "delivered": ("📦 الطلب ديالك #{id} توصّل", "شكرا بزاف على الثقة فـ LuxeVista. نتمناو تعجبك السلعة."),
-}
-MAX_MESSAGE_ATTEMPTS = 8  # About one hour of retries.
 PERIODS = {"all": "كل الفترات", "today": "اليوم", "month": "هذا الشهر"}
 FIELDS = {"name": "اسم المنتج", "price_dh": "السعر بالدرهم دون كسور", "description": "الوصف",
           "stock": "المخزون المتاح للبيع، من غير القطع المحجوزة فالطلبات (٠–٩٩٩٩٩٩)", "categories": "رموز الفئات مثل women collections (أو none للحذف)"}
@@ -44,10 +36,6 @@ def init_schema(db):
         for row in db.execute("SELECT id FROM orders WHERE admin_key IS NULL").fetchall():
             db.execute("UPDATE orders SET admin_key=? WHERE id=?", (uuid.uuid4().hex, row["id"]))
         db.execute("CREATE UNIQUE INDEX IF NOT EXISTS order_admin_key ON orders(admin_key)")
-        db.execute("""CREATE TABLE IF NOT EXISTS status_message_retries (
-            admin_key TEXT PRIMARY KEY, status TEXT NOT NULL, actor_chat_id INTEGER NOT NULL,
-            attempts INTEGER NOT NULL, next_attempt REAL NOT NULL
-        )""")
         db.execute("""CREATE TABLE IF NOT EXISTS admin_team (
             chat_id INTEGER PRIMARY KEY, added_by INTEGER NOT NULL
         )""")
@@ -110,50 +98,6 @@ def order_buttons(db, order):
     if order["note_audio_json"]:
         rows.append([("🎤 نسمع الڤوكال ديال الطلب", f"audio:{key}")])
     return rows
-
-
-def customer_message(order):
-    headline, closing = CUSTOMER_MESSAGES[order["status"]]
-    return (f"{headline.format(id=order['id'])}\n{closing}\n\n"
-            f"{item_summary(order_items(order))}\n"
-            f"المجموع بلا التوصيل: {order_total(order)} DH\n\n"
-            "باش تشوف الطلب ديالك: /orders")
-
-
-def unreachable(exc):
-    """The customer blocked the bot or the chat no longer exists; retrying cannot help."""
-    return getattr(exc, "code", 0) in (400, 403)
-
-
-def retry_delay(exc, attempts):
-    return max(getattr(exc, "retry_after", 0), min(30 * 2 ** (attempts - 1), 3600))
-
-
-def retry_status_messages(db, send, now=None):
-    """Retry at most one failed customer message per tick; retries survive restarts."""
-    now = time.time() if now is None else now
-    job = db.execute("SELECT * FROM status_message_retries WHERE next_attempt<=? ORDER BY next_attempt LIMIT 1",
-                     (now,)).fetchone()
-    if not job:
-        return
-    order = db.execute("SELECT * FROM orders WHERE admin_key=?", (job["admin_key"],)).fetchone()
-    failed = False
-    if order and order["status"] == job["status"]:
-        try:
-            send(order["chat_id"], customer_message(order))
-        except RuntimeError as exc:
-            attempts = job["attempts"] + 1
-            if not unreachable(exc) and attempts < MAX_MESSAGE_ATTEMPTS:
-                with db:
-                    db.execute("UPDATE status_message_retries SET attempts=?, next_attempt=? WHERE admin_key=?",
-                               (attempts, now + retry_delay(exc, attempts), job["admin_key"]))
-                return
-            failed = True
-    with db:
-        db.execute("DELETE FROM status_message_retries WHERE admin_key=?", (job["admin_key"],))
-    if failed:
-        send(job["actor_chat_id"], f"⚠️ ما قدرناش نوصلو الميساج للزبون على الطلب #{order['id']} "
-             f"({STATUSES[order['status']]}). تاصل بيه مباشرة: {order['phone']}")
 
 
 def clear_editor(db, chat_id):
@@ -222,8 +166,6 @@ class Panel:
                     self.db.execute("""INSERT INTO order_status_history
                         (admin_key, actor_chat_id, old_status, new_status) VALUES (?, ?, ?, ?)""",
                                     (key, chat_id, order["status"], status))
-                    # A newer status replaces any older message still waiting.
-                    self.db.execute("DELETE FROM status_message_retries WHERE admin_key=?", (key,))
         except shop.OutOfStock as exc:
             self.send(chat_id, f"الطلب #{order['id']} باقي ملغى. {exc}\nزيد المخزون بـ /stock وعاود جرّب.")
             return
@@ -232,20 +174,19 @@ class Panel:
             return
         current = self.db.execute("SELECT * FROM orders WHERE admin_key=?", (key,)).fetchone()
         notice = "تبدلات الحالة.\n\n" if changed else "هاد الزر قديم ولا سبق تطبّق. ها الطلب دابا:\n\n"
-        if changed and status in CUSTOMER_MESSAGES:
+        if changed and status == "confirmed":
             try:
-                self.send(current["chat_id"], customer_message(current))
-                notice = "تبدلات الحالة. صيفطنا الميساج للزبون.\n\n"
-            except RuntimeError as exc:
-                if unreachable(exc):
-                    notice = ("تبدلات الحالة، ولكن الميساج ما يقدرش يوصل للزبون (يقدر يكون بلوكا البوت). "
-                              "تاصل بيه مباشرة.\n\n")
-                else:
-                    with self.db:
-                        self.db.execute("INSERT OR REPLACE INTO status_message_retries VALUES (?, ?, ?, 1, ?)",
-                                        (key, status, chat_id, time.time() + retry_delay(exc, 1)))
-                    notice = ("تبدلات الحالة، ولكن ما قدرناش نصيفطو الميساج للزبون دابا. "
-                              "غادي نعاودو بوحدنا، وإلا ما وصلش نخبروك.\n\n")
+                self.send(current["chat_id"],
+                          f"✅ تأكد الطلب ديالك #{current['id']}\n"
+                          "شكرا بزاف على الثقة فـ LuxeVista. غادي نتاصلو بيك على التوصيل.\n\n"
+                          f"{item_summary(order_items(current))}\n"
+                          f"المجموع بلا التوصيل: "
+                          f"{order_total(current)} DH\n\n"
+                          "باش تشوف الطلب ديالك: /orders")
+                notice = "تبدلات الحالة. صيفطنا التأكيد بالدارجة للزبون.\n\n"
+            except RuntimeError:
+                notice = ("تبدلات الحالة، ولكن ما قدرناش نصيفطو التأكيد للزبون. "
+                          "تاصل بالزبون مباشرة؛ الطلب باقي مؤكد.\n\n")
         self.send(chat_id, notice + stock_notice
                   + self.order_message(current), order_buttons(self.db, current))
 

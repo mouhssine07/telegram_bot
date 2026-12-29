@@ -60,7 +60,7 @@ You can also edit `products.json` to set the SKU, name, description, and **unit 
 | Command | Use |
 | --- | --- |
 | `/start` | Open the product catalog. |
-| `/basket` | Open your cart: change quantities, remove models, add more, or order. |
+| `/basket` | Compatibility shortcut to the catalog; new orders use direct checkout. |
 | `/id` | Show your own chat ID for configuration. |
 | `/cancel` | Cancel the active form. |
 | `/admin` | Owner/team: open the private admin panel. |
@@ -78,13 +78,10 @@ You can also edit `products.json` to set the SKU, name, description, and **unit 
 | `/preview SKU` | Admin: reply to a prepared product post to preview it with an order link. |
 | `/publish SKU` | Admin: reply to a prepared product post to publish it in the channel. |
 | `/edit SKU` | Owner/team: update all recorded posts for this product in the configured channel, using its saved catalog details. No reply needed. |
-| `/pin-pannel` or `/pin_panel` | Owner/team: publish, update and pin the cart message in the channel. |
-| `/update-pannel` or `/update_panel` | Owner/team: update every recorded channel post with the current layout and cart buttons. Runs in the background and reports when finished. |
-| `/update-pannel-target LINK` | Owner/team: same as `/edit LINK`, for up to 10 links at once. Also accepts `SKU LINK`. `/update_panel_target` works too. |
 | `/edit TELEGRAM_POST_LINK` | Owner/team: read a channel product post, import it under an automatic SKU, and apply LuxeVista formatting in place. Works for supported posts published manually too. |
 | `/edit SKU TELEGRAM_POST_LINK` | Owner/team: repair a single publication's caption reference and edit the actual post. Use Copy Link on the album photo carrying the caption. |
 | `/stock SKU` | Admin: see the current stock quantity, or whether stock is not tracked yet. |
-| `/stock SKU 50` | Admin: set the quantity available for sale to 50 (not add 50), excluding pieces already reserved by orders. With 1-9 left, customers can only add it to a mixed cart; 0 is sold out. |
+| `/stock SKU 5` | Admin: set the quantity available for sale to 5 (not add 5), excluding pieces already reserved by orders. Use 0 for unavailable. |
 | `/category SKU women collections` | Admin: replace the product's categories. Set these before first publication. |
 | `/category SKU` | Admin: see categories. `/category SKU none` clears them. |
 | `/announce SKU` | Admin: queue a new-arrival alert without publishing a channel post; once per SKU. |
@@ -97,20 +94,7 @@ Orders are stored in `orders.sqlite3` in this folder unless `BOT_DB_PATH` is set
 
 Opening a product's Order now link or selecting it in the catalog shows its recorded photo or complete photo album in the customer's private chat, followed by current product details and the order button. Album photos retain their original order and grouping. Existing publication/import records are reused, including older channel posts, without republishing anything. Photos remain in the chat after checkout cleanup so the customer can refer back to the product. If media cannot be loaded, the bot explains this and still allows checkout; catalog-only products without recorded media continue to show text details.
 
-Every product card has two choices:
-
-- **🛍 طلب دابا** orders that model alone: quantity (10-1000) -> delivery details -> optional note -> review -> confirm.
-- **🧺 زيد للسلة** adds it to a cart. The customer types a quantity from 1, adds other models, then taps **🛍 طلب دابا** once in the cart. The 10-piece minimum applies to the whole cart, with up to 20 models and 1000 pieces. Delivery details, text and voice notes, review, and stock reservation work the same way, and the seller receives one order listing every model.
-
-The cart survives `/cancel` and restarts, and is emptied when its order is confirmed. Adding to the cart does not reserve stock; confirming does. A direct order leaves the cart untouched. WhatsApp drafts list the first five models of a large cart and the full total. **Choosing products inside the channel.** Photo, video and text posts have cart buttons: **➖ 1**, **➕ 1**, **➕ 5**, **🧺 السلة ديالي** and **🛍 طلب دابا**. The first four keep the customer in the channel and answer with a popup only they can see. Telegram shows the same buttons to everyone, so a personal count cannot be displayed on the post itself. **🛍 طلب دابا** opens the bot with the filled cart, or the product card if the cart is empty. Stock limits are checked on each tap; pieces are reserved only at confirmation. A tap that reached the bot too late to answer is not counted, because the customer never saw a result.
-
-Telegram albums cannot have buttons. A new album is followed by a short message carrying them. Albums already in the channel keep the **🧺 زيد للسلة** caption link, which opens the bot and uses the same cart.
-
-Send `/pin-pannel` to publish and pin one message explaining the cart, with the cart and order buttons. Sending it again updates the same message. The bot needs permission to post, edit and pin messages in the channel.
-
-New posts get the buttons automatically. For existing posts, send `/update-pannel` once. The bot edits every post it has on record in the configured channel, one product about every 3 seconds, while customers can keep ordering. It respects Telegram's rate limits, resumes after a restart, and then reports how many posts were updated and which products had a problem. Nothing is reposted or deleted and no alerts are sent. Telegram does not let bots list a channel's history, so the bot only knows posts it published or imported.
-
-**Products whose post was not found.** If the recorded message is gone, the bot first tries the channel post the product was originally imported from. A deleted old copy or button message is ignored when another post of the same product was updated. The remaining products are all listed by code and name. If such a post still exists in the channel, **forward it to the bot** (for an album, include the photo carrying the text): the bot recognises the product from its order link, or from its text among the missing products, links the post and updates it. If several missing products share the same name and price, use `/edit SKU TELEGRAM_POST_LINK`. Nothing is republished automatically.
+New orders use direct single-product checkout: **Order now -> quantity (10-1000) -> customer delivery details -> optional order description -> review -> confirm**. Add to basket and Basket controls are removed. Old Add to basket buttons start direct checkout; old basket navigation returns to the catalog. Existing mixed orders and saved prices remain readable, and already-running legacy basket checkouts retain their compatibility helpers.
 
 The description accepts up to 1000 characters, one Telegram voice message or audio file, or both text and audio. Customers can specify colors or other preferences, skip this step, edit it from review, or clear it. Sending new text replaces the text; new audio replaces the audio. Notes are specific to the order and are never reused from a customer's previous order.
 
@@ -142,7 +126,7 @@ Start the bot yourself as usual with `python bot.py`, then send `/admin` in your
 
 Teammates can view all customer orders, update statuses, import/edit products, manage stock/categories, create links, publish products, and queue arrival announcements. New order alerts continue to go to the main admin; teammates open `/admin` or `/orders` to manage them. Ordinary customers retain access only to their own `/orders`, without admin buttons.
 
-**Order status:** new order alerts and admin/team `/orders` results include Confirmed, Shipped, Delivered, Cancelled, and Reopen buttons. The panel also filters and pages through orders by status. Cancellation changes the status and keeps the order in history; it does not delete it. You can correct a status using the latest card. Cancelling an order before it ships returns its reserved pieces to stock; reopening it reserves them again, or is refused if there are not enough left. Customers see their current status through `/orders`. Confirming through the Confirmed button or `/confirm ORDER_NUMBER` also sends the customer a Darija confirmation with their order number, product, quantity, saved product total, and `/orders` instructions. Marking an order Shipped or Delivered sends the customer a similar Darija message. Repeated taps and outdated buttons do not resend; changing the status away and back sends a fresh message. Cancelled and Reopen send nothing. If a message fails, the status is kept and the bot retries for about an hour, including after a restart, then tells the admin who changed the status and gives the customer's phone number. Customers who blocked the bot are reported immediately without retries. A newer status replaces a message still waiting. A timeout after Telegram accepted a message can rarely cause a duplicate.
+**Order status:** new order alerts and admin/team `/orders` results include Confirmed, Shipped, Delivered, Cancelled, and Reopen buttons. The panel also filters and pages through orders by status. Cancellation changes the status and keeps the order in history; it does not delete it. You can correct a status using the latest card. Cancelling an order before it ships returns its reserved pieces to stock; reopening it reserves them again, or is refused if there are not enough left. Customers see their current status through `/orders`. Confirming through the Confirmed button or `/confirm ORDER_NUMBER` also sends the customer a Darija confirmation with their order number, product, quantity, saved product total, and `/orders` instructions. Repeated confirmation of an already confirmed order and outdated buttons do not resend it; changing away from confirmed and confirming again sends a fresh message. Other statuses do not send customer messages. If delivery fails, the admin sees a warning and the order remains confirmed; there is no automatic retry for this message.
 
 Buttons use an internal permanent reference, so they always act on their own order. A deleted order's buttons stop working. An outdated button cannot overwrite a newer status change; the bot returns a fresh card instead. Status changes record the acting admin and time in SQLite. Existing orders are upgraded automatically on your next start without changing their original details. Old alerts sent before this update have no buttons; open `/orders` to get new cards.
 
@@ -160,7 +144,7 @@ For an album, copy the link of the photo carrying its caption. The other album p
 
 Repeating the same link reuses its SKU and applies the current saved catalog details. Change those details in `/products` first if needed. Known bot publications also reuse their existing SKU. If the catalog was saved but a Telegram edit failed, the bot reports this and retrying the same link resumes without creating a second product. The original message and the catalog cannot be updated in a single atomic transaction; a failed Telegram edit can leave a saved product awaiting its post update. Link imports do not queue arrival notifications. Keep `channel_posts.py` alongside the other Python modules when deploying.
 
-Future previews/publications use the latest catalog name, price, and description. If the name or price changes during checkout, the customer must review and confirm the latest summary before the order is saved. Raising stock from below 10 to 10 or more through the panel triggers the existing opt-in restock alerts.
+Future previews/publications use the latest catalog name, price, and description. If the name or price changes during checkout, the customer must review and confirm the latest summary before the order is saved. Setting stock from zero to a positive quantity through the panel triggers the existing opt-in restock alerts.
 
 **Sales totals:** `/sales` and the panel show order counts, unit counts, and product value for each current status. Delivered order value is shown separately from new, confirmed, shipped, and cancelled orders. Reports use the price saved on each order, not today's catalog price. Today/month filter by the order's placement date in UTC, not its delivery date. Delivery fees, costs, payment collection and profit are not tracked. Permanently deleted orders are excluded from totals.
 
@@ -181,14 +165,14 @@ From your private admin chat:
 
 ```text
 /stock p0001 0
-/stock p0001 50
+/stock p0001 5
 /stock p0001
 /category p0001 women collections
 ```
 
-The first command marks the product unavailable; the second sets its total available quantity to 50. Because orders start at 10 pieces, **a product with 1-9 left can only be bought in a mixed cart**. Quantities must be whole numbers from 0 to 999999. Stock is stored in `orders.sqlite3`, alongside orders, subscriptions, categories, and the delivery queue. `products.json` remains the catalog for names, descriptions, and prices. No stock quantity is guessed or added to your existing products: until you set a quantity, a product keeps its previous ordering behavior. After stock is configured, zero stock blocks ordering, stock below 10 blocks ordering that product alone, and requests above the configured quantity are rejected; stock is checked again at order confirmation.
+The first command marks the product unavailable; the second sets its total available quantity to 5. Quantities must be whole numbers from 0 to 999999. Stock is stored in `orders.sqlite3`, alongside orders, subscriptions, categories, and the delivery queue. `products.json` remains the catalog for names, descriptions, and prices. No stock quantity is guessed or added to your existing products: until you set a quantity, a product keeps its previous ordering behavior. After stock is configured, zero stock blocks ordering and requests above the configured quantity are rejected; stock is checked again at order confirmation.
 
-When a product with fewer than 10 pieces left is opened from a channel link or the catalog, the bot offers **Notify me when available**. Tapping it registers one restock request for that product and account. Raising stock from **below 10 to 10 or more** queues an alert only for its waiting customers. The alert contains the product name, price, and a native order-link button. After successful delivery, that request is fulfilled; a future outage requires a new request. Customers can cancel an individual request from `/notifications`.
+When an unavailable product is opened from a channel link or the catalog, the bot offers **Notify me when available**. Tapping it registers one restock request for that product and account. Changing stock from **0 to a positive number** queues an alert only for its waiting customers. The alert contains the product name, price, and a native order-link button. After successful delivery, that request is fulfilled; a future outage requires a new request. Customers can cancel an individual request from `/notifications`.
 
 For arrivals, customers open `/notifications` and explicitly subscribe to **All arrivals**, **women's watches** (`women`), **men's watches** (`men`), or **new collections** (`collections`). You can also create category keys with `/category SKU summer_2026`; these become choices in the menu. A product can have up to five categories. Keys use lowercase letters, digits, underscores or hyphens, start with a letter, and have at most 24 characters. `all` is reserved for All arrivals; `none` clears a product's categories.
 
@@ -203,7 +187,7 @@ Alerts are delivered while `python bot.py` is running. The queue survives restar
 1. Run the offline tests from this folder. They use temporary files and a simulated Telegram API, without reading your real `.env`, changing your real catalog/database, or starting the bot:
 
    ```powershell
-   python -B -m unittest -v test_bot test_admin_panel test_basket test_post_edit test_channel_posts test_order_notes test_whatsapp test_reservation test_status_messages test_update_panel test_channel_cart test_missing_posts
+   python -B -m unittest -v test_bot test_admin_panel test_basket test_post_edit test_channel_posts test_order_notes test_whatsapp test_reservation
    ```
 
 2. Stop your running bot yourself with Ctrl+C, then start it yourself:
@@ -216,8 +200,8 @@ Alerts are delivered while `python bot.py` is running. The queue survives restar
 4. Send `/orders` from that customer account. It should show that customer's order. Use a second non-admin account and verify it cannot see the first customer's order; complete a separate test order and check each account again.
 5. Send `/orders` from the admin account to verify both orders are visible. If a customer has more than 10 orders, use `/orders 2` for older ones. These live test orders are saved normally.
 6. To test deletion, choose a disposable test order using the admin's `/orders`, then send `/delete NUMBER` with that order's number. Check that it is gone, the other orders kept their numbers, and each customer still sees only their own orders. Create another test order to verify it gets a new, never-used number. A customer trying `/delete NUMBER` must be refused.
-7. For restock testing, choose a test product and note its current `/stock SKU`. Set `/stock SKU 0`; from customer account A open its product link and tap **Notify me when available**. Leave account B unsubscribed. Set `/stock SKU 13` as admin and wait for delivery: only A should receive an alert. Setting stock to 14 afterward should not send another restock alert. Restore the actual quantity when finished.
-8. For arrivals, subscribe account A to `women` and B to `men` through `/notifications`. Import a new test product, then set `/category SKU women` and `/stock SKU 13`. Preview it first (no alert); publish it, or use `/announce SKU` to test without a channel post. Only A should receive the arrival alert. Repeating `/announce SKU` must not send it again. An All arrivals subscriber should receive one alert as well, even if also subscribed to women.
+7. For restock testing, choose a test product and note its current `/stock SKU`. Set `/stock SKU 0`; from customer account A open its product link and tap **Notify me when available**. Leave account B unsubscribed. Set `/stock SKU 3` as admin and wait for delivery: only A should receive an alert. Setting stock to 4 afterward should not send another restock alert. Restore the actual quantity when finished.
+8. For arrivals, subscribe account A to `women` and B to `men` through `/notifications`. Import a new test product, then set `/category SKU women` and `/stock SKU 3`. Preview it first (no alert); publish it, or use `/announce SKU` to test without a channel post. Only A should receive the arrival alert. Repeating `/announce SKU` must not send it again. An All arrivals subscriber should receive one alert as well, even if also subscribed to women.
 9. Send `/notifications off` from A and test another matching product: A should receive nothing. Complete an order for a product with configured stock, then check `/stock SKU` as admin: the quantity must have dropped by the ordered amount.
 10. As the main admin, open `/admin`. Complete a disposable test order from a customer account, then tap Confirmed, Shipped, Delivered, Cancelled, or Reopen on the latest admin order card. Verify the customer's `/orders` shows the new status. Cancelling before shipping must return the pieces to `/stock SKU`. Retry an old status button: it should show the current order without changing its status.
 11. Open Products & stock, choose a test product, edit its name/price/description, and verify the catalog. Restore its real values afterward. Test `/cancel` during an edit. Check `/sales` and its Today/This month buttons against your saved orders.

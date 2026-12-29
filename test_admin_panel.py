@@ -49,7 +49,7 @@ class AdminPanelTests(BotTestCase):
         self.bot.api = failing_api
         self.text(999, "/confirm 1")
         self.assertEqual(self.db.execute("SELECT status FROM orders").fetchone()[0], "confirmed")
-        self.assertIn("غادي نعاودو بوحدنا", self.sent_text())
+        self.assertIn("ما قدرناش نصيفطو التأكيد", self.sent_text())
 
     def status_button(self, order_id, status):
         order = self.db.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone()
@@ -211,8 +211,8 @@ class AdminPanelTests(BotTestCase):
         self.text(999, "/stock p0001 0")
         self.callback(101, "restock:p0001", 50)
         self.callback(999, "adm:e:p0001:stock", 51)
-        self.text(999, "13")
-        self.assertEqual(self.bot.shop.stock(self.db, "p0001"), 13)
+        self.text(999, "3")
+        self.assertEqual(self.bot.shop.stock(self.db, "p0001"), 3)
         self.assertEqual(self.db.execute("SELECT count(*) FROM notification_jobs WHERE kind='restock'").fetchone()[0], 1)
 
     def test_team_can_import_edit_stock_and_categories(self):

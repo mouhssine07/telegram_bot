@@ -7,7 +7,6 @@ import time
 
 TOPICS = {"all": "كاع المنتجات الجداد", "women": "سوايع ديال العيالات",
           "men": "سوايع ديال الرجال", "collections": "تشكيلات جداد"}
-MIN_QUANTITY = 10  # Smallest order; fewer pieces left can only be sold in a mixed cart.
 TOPIC_PATTERN = re.compile(r"[a-z][a-z0-9_-]{0,23}")
 
 
@@ -75,19 +74,13 @@ def stock(db, sku):
     return row[0] if row else None
 
 
-def sold_out(db, sku):
-    """Too few pieces for an order of this product alone."""
-    available = stock(db, sku)
-    return available is not None and available < MIN_QUANTITY
-
-
 def write_stock(db, sku, quantity):
     """Caller commits, so stock changes stay atomic with the order that caused them."""
     old = stock(db, sku)
     db.execute("INSERT OR IGNORE INTO notification_skus VALUES (?)", (sku,))
     db.execute("INSERT INTO inventory VALUES (?, ?) ON CONFLICT(sku) DO UPDATE SET quantity=excluded.quantity",
                (sku, quantity))
-    if old is not None and old < MIN_QUANTITY <= quantity:
+    if old == 0 and quantity > 0:
         db.execute("""INSERT OR IGNORE INTO notification_jobs(chat_id, sku, kind, request_id)
             SELECT chat_id, sku, 'restock', id FROM restock_requests WHERE sku=?""", (sku,))
 
@@ -186,7 +179,7 @@ def notification_callback(db, products, chat_id, command, send):
         sku = command[len("restock:"):]
         if sku not in products:
             send(chat_id, "هاد المنتج ما بقاش متوفر.")
-        elif not sold_out(db, sku):
+        elif stock(db, sku) != 0:
             send(chat_id, "هاد المنتج موجود دابا. كتب /start باش تطلبو.")
         else:
             with db:
@@ -232,10 +225,7 @@ def admin_command(db, products, chat_id, command, send):
             send(chat_id, f"{sku}: " + (f"{quantity} قطعة متاحة للبيع، من غير القطع المحجوزة فالطلبات." if quantity is not None else "المخزون ما متحددش. صيفط /stock ومن بعد رمز المنتج والكمية."))
         elif len(parts) == 3 and re.fullmatch(r"[0-9]{1,6}", parts[2]):
             set_stock(db, sku, int(parts[2]))
-            send(chat_id, f"المتاح للبيع من {sku}: {int(parts[2])}، من غير القطع المحجوزة فالطلبات. "
-                 + ("سالَا، والزبون يقدر يطلب تنبيه." if parts[2].strip("0") == ""
-                    else f"أقل من {MIN_QUANTITY} قطع: الزبون يقدر غير يزيدهم للسلة مع موديلات أخرى، ولا يطلب تنبيه." if sold_out(db, sku)
-                    else "أُضيفت تنبيهات التوفر المستحقة تلقائيًا إلى قائمة الإرسال."))
+            send(chat_id, f"المتاح للبيع من {sku}: {int(parts[2])}، من غير القطع المحجوزة فالطلبات. أُضيفت تنبيهات التوفر المستحقة تلقائيًا إلى قائمة الإرسال.")
         else:
             send(chat_id, "أرسل /stock ثم رمز المنتج ثم الكمية (عدد صحيح من ٠ إلى ٩٩٩٩٩٩) لتحديد إجمالي المخزون.")
     elif action == "/category":
@@ -276,7 +266,7 @@ def process_notifications(db, products, username, api, now=None):
             if not product and job["kind"] == "restock":
                 db.execute("DELETE FROM restock_requests WHERE id=?", (job["request_id"],))
         return
-    if sold_out(db, job["sku"]):
+    if stock(db, job["sku"]) == 0:
         with db:
             db.execute("UPDATE notification_jobs SET next_attempt=? WHERE id=?", (now + 60, job["id"]))
         return

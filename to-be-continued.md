@@ -4,7 +4,7 @@ I’d prioritize these next:
 
 1. **Automatic stock reservation — completed.** Pieces are reserved when the customer confirms, and returned if the order is cancelled or deleted before shipping.
 2. **Delivery fees and final total.** You’re collecting the address, but customers confirm without knowing delivery cost. Add city-based fees—or let you quote delivery and ask the customer to accept the final total.
-3. **Reliable customer notifications — completed.** Confirmed, shipped and delivered messages are retried automatically, and the admin is told when one cannot reach the customer.
+3. **Reliable customer notifications.** Add shipped and delivered updates, plus retries for failed confirmation messages. You should see clearly when a notification couldn’t reach the customer.
 4. **Stable order numbers — completed.** Order numbers are permanent and never reused, even after deletion.
 5. **Mixed-product wholesale orders — completed.** Customers can mix models in one basket, with a 10-piece minimum across the order, one delivery form, and itemized order history and admin summaries.
 6. **Automatic backups and continuous hosting.** Your database holds orders and customer details. Scheduled backups and automatic restarts would protect the shop from a stopped process or computer problem.

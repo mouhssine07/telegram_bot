@@ -206,8 +206,11 @@ class OrderNoteTests(BotTestCase):
         self.callback(999, 'audio:' + order['admin_key'], 1)
         self.assertTrue(any(m == 'sendVoice' for m, d in self.calls))
 
-    def test_empty_basket_cannot_be_ordered(self):
+    def test_old_add_button_enters_direct_checkout_and_basket_returns_catalog(self):
+        self.callback(101, 'add:p0001:channel', 1)
+        self.assertEqual(self.bot.session(self.db, 101)[0], 'quantity')
         self.callback(101, 'basket:checkout', 1)
         self.assertIsNone(self.bot.session(self.db, 101))
+        self.assertNotIn('basket:', self.calls[-1][1]['reply_markup'])
         self.text(101, '/basket')
-        self.assertNotIn('basket:checkout', self.calls[-1][1]['reply_markup'])
+        self.assertNotIn('basket:', self.calls[-1][1]['reply_markup'])
