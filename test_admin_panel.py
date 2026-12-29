@@ -49,7 +49,7 @@ class AdminPanelTests(BotTestCase):
         self.bot.api = failing_api
         self.text(999, "/confirm 1")
         self.assertEqual(self.db.execute("SELECT status FROM orders").fetchone()[0], "confirmed")
-        self.assertIn("ما قدرناش نصيفطو التأكيد", self.sent_text())
+        self.assertIn("غادي نعاودو بوحدنا", self.sent_text())
 
     def status_button(self, order_id, status):
         order = self.db.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone()

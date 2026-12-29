@@ -1470,6 +1470,7 @@ def main() -> None:
                     print(f"Update {update['update_id']} failed: {exc}", file=sys.stderr)
             try:
                 sync_products(products, db)
+                admin.retry_status_messages(db, send)
                 shop.process_notifications(db, products, username, api)
             except (OSError, ValueError, sqlite3.Error, RuntimeError) as exc:
                 print(f"Notification processing deferred: {type(exc).__name__}", file=sys.stderr)
