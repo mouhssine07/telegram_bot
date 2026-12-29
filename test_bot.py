@@ -28,6 +28,7 @@ class BotTestCase(unittest.TestCase):
         self.addCleanup(lambda: self.db.close())
         self.calls = []
         self.next_id = 100
+        self.real_api = self.bot.api
         self.bot.api = self.api
 
     def api(self, method, data=None, timeout=15):
@@ -781,6 +782,66 @@ class NotificationTests(BotTestCase):
                 self.bot.telegram_request(self.bot.urllib.request.Request("https://example.invalid"), 15)
         self.assertEqual(caught.exception.code, 429)
         self.assertEqual(caught.exception.retry_after, 123)
+
+
+class ConnectionTests(BotTestCase):
+    def test_dropped_connections_are_retryable_and_hide_the_token(self):
+        http_client = self.bot.http.client
+        self.bot.TOKEN = "secret-token"
+        for error in (ConnectionResetError("reset secret-token"), http_client.RemoteDisconnected("closed"),
+                      http_client.IncompleteRead(b"")):
+            with self.subTest(error=type(error).__name__):
+                with patch.object(self.bot.urllib.request, "urlopen", side_effect=error):
+                    with self.assertRaises(RuntimeError) as caught:
+                        self.bot.telegram_request(self.bot.urllib.request.Request("https://example.invalid"), 15)
+                self.assertNotIn("secret-token", str(caught.exception))
+
+    def test_main_loop_keeps_polling_after_dropped_connection(self):
+        self.bot.TOKEN = "secret-token"
+        polls = []
+
+        def urlopen(request, timeout):
+            if request.full_url.endswith("/getMe"):
+                return io.BytesIO(b'{"ok":true,"result":{"username":"TestBot"}}')
+            polls.append(request)
+            if len(polls) == 1:
+                raise ConnectionResetError("reset")
+            raise KeyboardInterrupt  # Second poll reached: stop the endless loop.
+
+        connect = self.bot.connect
+        connections = []
+
+        def tracked_connect():
+            connections.append(connect())
+            return connections[-1]
+
+        self.bot.api = self.real_api
+        try:
+            with (patch.object(self.bot.urllib.request, "urlopen", urlopen),
+                  patch.object(self.bot, "connect", tracked_connect),
+                  patch.object(self.bot.time, "sleep"),
+                  contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO())):
+                with self.assertRaises(KeyboardInterrupt):
+                    self.bot.main()
+        finally:
+            for connection in connections:
+                connection.close()
+        self.assertEqual(len(polls), 2)
+
+    def test_expired_button_tap_still_confirms_order(self):
+        message_id = self.fill_form()
+
+        def expired(method, data=None, timeout=15):
+            if method == "answerCallbackQuery":
+                raise self.bot.shop.TelegramError("Bad Request: query is too old", 400)
+            return self.api(method, data, timeout)
+
+        self.bot.api = expired
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.callback(101, "confirm", message_id)
+            self.callback(101, "confirm", message_id)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM orders").fetchone()[0], 1)
+
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -64,13 +65,14 @@ def telegram_request(request: urllib.request.Request, timeout: int) -> dict:
     except urllib.error.HTTPError as exc:
         try:
             failure = json.load(exc)
-        except (ValueError, OSError):
+        except (ValueError, OSError, http.client.HTTPException):
             failure = {}
         finally:
             exc.close()
         raise shop.TelegramError(failure.get("description", f"HTTP {exc.code}"), exc.code,
                                  failure.get("parameters", {}).get("retry_after", 0)) from exc
-    except (urllib.error.URLError, TimeoutError) as exc:
+    except (OSError, http.client.HTTPException) as exc:
+        # Includes connections dropped before or during the response, which urllib does not wrap.
         # The request URL contains the token; show only the underlying network reason.
         reason = getattr(exc, "reason", exc)
         detail = str(reason).replace(TOKEN, "[redacted]")[:180]
@@ -1268,7 +1270,11 @@ def show_orders(chat_id: int, command: str, db: sqlite3.Connection) -> None:
 
 def handle_callback(callback: dict, products: dict, db: sqlite3.Connection) -> None:
     chat_id = callback["message"]["chat"]["id"]
-    api("answerCallbackQuery", {"callback_query_id": callback["id"]})
+    try:
+        api("answerCallbackQuery", {"callback_query_id": callback["id"]})
+    except RuntimeError as exc:
+        # This only stops the button spinner; an expired tap must still be processed.
+        print(f"Button acknowledgement failed: {exc}", file=sys.stderr)
     if callback["message"]["chat"]["type"] != "private":
         return
     sync_products(products, db)
