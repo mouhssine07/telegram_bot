@@ -1232,19 +1232,11 @@ def delete_order(chat_id: int, command: str, db: sqlite3.Connection) -> None:
         db.execute("INSERT OR IGNORE INTO retired_order_skus (sku) SELECT sku FROM orders WHERE id=?",
                    (order_id,))
         removed = db.execute("DELETE FROM orders WHERE id=?", (order_id,)).rowcount
-        if removed:
-            remaining_ids = [row["id"] for row in db.execute("SELECT id FROM orders ORDER BY id")]
-            # Fill gaps in ascending order so each lower destination ID is free.
-            for new_id, old_id in enumerate(remaining_ids, 1):
-                if new_id != old_id:
-                    db.execute("UPDATE orders SET id=? WHERE id=?", (new_id, old_id))
-            db.execute("UPDATE sqlite_sequence SET seq=? WHERE name='orders'", (len(remaining_ids),))
+    # Never renumber: AUTOINCREMENT keeps every issued order number unique, even after deletion.
     if not removed:
         send(chat_id, f"الطلب #{order_id} غير موجود. تحقق من رقمه عبر /orders.")
         return
-    send(chat_id, f"تم حذف الطلب #{order_id}. أُعيد ترقيم الطلبات المتبقية من ١.\n"
-         f"رقم الطلب القادم: #{len(remaining_ids) + 1}. تحقق من الأرقام الحالية عبر /orders قبل حذف طلب آخر.\n"
-         "رسائل التأكيد السابقة ما زالت تحمل الأرقام القديمة.")
+    send(chat_id, f"تم حذف الطلب #{order_id} نهائيًا. أرقام باقي الطلبات ما تبدلاتش.")
 
 
 def show_orders(chat_id: int, command: str, db: sqlite3.Connection) -> None:

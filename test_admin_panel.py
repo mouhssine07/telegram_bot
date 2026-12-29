@@ -108,7 +108,7 @@ class AdminPanelTests(BotTestCase):
         self.assertTrue(self.bot.admin.is_admin(self.db, "999", 999))
         self.assertEqual(self.db.execute("SELECT count(*) FROM admin_team").fetchone()[0], 0)
 
-    def test_status_buttons_remain_attached_to_order_after_renumbering(self):
+    def test_status_buttons_remain_attached_to_order_after_deletion(self):
         self.insert_order(101, "Customer X")
         self.insert_order(202, "Customer Y")
         self.insert_order(303, "Customer Z")
@@ -116,18 +116,19 @@ class AdminPanelTests(BotTestCase):
         deleted_action = self.status_button(2, "cancelled")
         self.text(999, "/delete 2")
         self.callback(999, action, 50)
-        row = self.db.execute("SELECT * FROM orders WHERE id=2").fetchone()
+        row = self.db.execute("SELECT * FROM orders WHERE id=3").fetchone()
         self.assertEqual((row["customer_name"], row["status"]), ("Customer Z", "confirmed"))
         self.callback(999, deleted_action, 51)
-        self.assertEqual(self.db.execute("SELECT status FROM orders WHERE id=2").fetchone()[0], "confirmed")
+        self.assertEqual([tuple(row) for row in self.db.execute("SELECT id, status FROM orders ORDER BY id")],
+                         [(1, "new"), (3, "confirmed")])
 
-    def test_reused_number_cannot_be_changed_by_old_deleted_order_button(self):
+    def test_new_order_cannot_be_changed_by_old_deleted_order_button(self):
         self.insert_order(101, "Old order")
         action = self.status_button(1, "cancelled")
         self.text(999, "/delete 1")
         self.insert_order(202, "New order")
         self.callback(999, action, 50)
-        self.assertEqual(self.db.execute("SELECT status FROM orders WHERE id=1").fetchone()[0], "new")
+        self.assertEqual([tuple(row) for row in self.db.execute("SELECT id, status FROM orders")], [(2, "new")])
 
     def test_status_history_idempotency_stale_buttons_and_manual_stock(self):
         self.insert_order(101, "Customer X")

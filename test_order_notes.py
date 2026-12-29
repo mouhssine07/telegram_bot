@@ -131,7 +131,7 @@ class OrderNoteTests(BotTestCase):
         self.text(101, '/orders')
         self.assertIn('Green and red, please', self.calls[-1][1]['text'])
 
-    def test_audio_file_only_and_authorized_playback_after_renumber(self):
+    def test_audio_file_only_and_authorized_playback_after_deletion(self):
         self.insert_order(202, 'Older customer')
         self.begin_note()
         self.audio('audio')
@@ -143,8 +143,8 @@ class OrderNoteTests(BotTestCase):
         self.assertFalse(any(m == 'sendAudio' for m, d in self.calls))
         self.callback(999, 'audio:' + order['admin_key'], 1)
         playback = next(d for m, d in self.calls if m == 'sendAudio')
-        self.assertIn('طلب #1', playback['caption'])
-        self.text(999, '/delete 1')
+        self.assertIn('طلب #2', playback['caption'])
+        self.text(999, '/delete 2')
         self.calls.clear()
         self.callback(999, 'audio:' + order['admin_key'], 1)
         self.assertFalse(any(m == 'sendAudio' for m, d in self.calls))

@@ -156,7 +156,7 @@ class BasketTests(BotTestCase):
         self.assertIn('جديد / إعادة فتح: 1 / 1 / 120 DH', self.sent_text())
         self.text(999, '/delete 1')
         self.assertEqual(self.bot.admin.order_total(self.db.execute('SELECT * FROM orders').fetchone()), 870)
-        self.text(999, '/delete 1')
+        self.text(999, '/delete 2')
         for sku in self.products:
             self.assertIsNotNone(self.db.execute('SELECT 1 FROM retired_order_skus WHERE sku=?', (sku,)).fetchone())
 

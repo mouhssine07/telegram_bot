@@ -291,58 +291,31 @@ class OrderFlowTests(BotTestCase):
         self.assertEqual(self.db.execute("SELECT count(*) FROM orders").fetchone()[0], 1)
         self.assertEqual(self.db.execute("SELECT count(*) FROM retired_order_skus").fetchone()[0], 0)
 
-    def test_delete_middle_renumbers_and_next_order_continues_sequence(self):
+    def test_delete_keeps_other_order_numbers_and_details(self):
         for chat_id, name in [(101, "Customer X"), (202, "Remove me"), (303, "Customer Z")]:
             self.insert_order(chat_id, name)
         original = dict(self.db.execute("SELECT * FROM orders WHERE id=3").fetchone())
         self.text(999, "/delete 2")
-        remaining = self.db.execute("SELECT id FROM orders ORDER BY id").fetchall()
-        self.assertEqual([row[0] for row in remaining], [1, 2])
-        renumbered = dict(self.db.execute("SELECT * FROM orders WHERE id=2").fetchone())
-        original["id"] = 2
-        self.assertEqual(renumbered, original)
+        self.assertEqual([row[0] for row in self.db.execute("SELECT id FROM orders ORDER BY id")], [1, 3])
+        self.assertEqual(dict(self.db.execute("SELECT * FROM orders WHERE id=3").fetchone()), original)
+        # Repeating the command must not delete a different order.
+        self.text(999, "/delete 2")
+        self.assertEqual([row[0] for row in self.db.execute("SELECT id FROM orders ORDER BY id")], [1, 3])
         self.calls.clear()
         self.text(303, "/orders")
-        self.assertIn("#2", self.sent_text())
+        self.assertIn("#3", self.sent_text())
         self.assertIn("Customer Z", self.sent_text())
         self.assertNotIn("Customer X", self.sent_text())
-        self.db.close()
-        self.db = self.bot.connect()
-        self.insert_order(404, "Customer W")
-        self.assertEqual(self.db.execute("SELECT id FROM orders WHERE chat_id=404").fetchone()[0], 3)
 
-    def test_delete_last_and_only_order_resets_next_number(self):
+    def test_deleted_order_numbers_are_never_reused_even_after_restart(self):
         self.insert_order(101, "Customer X")
         self.insert_order(202, "Customer Y")
-        self.text(999, "/delete 2")
-        self.insert_order(303, "Customer Z")
-        self.assertEqual(self.db.execute("SELECT id FROM orders WHERE chat_id=303").fetchone()[0], 2)
         self.text(999, "/delete 2")
         self.text(999, "/delete 1")
-        self.insert_order(404, "Customer W")
-        self.assertEqual(self.db.execute("SELECT id FROM orders").fetchone()[0], 1)
-
-    def test_delete_fills_existing_gaps(self):
-        for number in range(1, 6):
-            self.insert_order(number, f"Customer {number}")
-        self.db.execute("DELETE FROM orders WHERE id IN (1, 3)")
-        self.db.commit()
-        self.text(999, "/delete 4")
-        remaining = [tuple(row) for row in self.db.execute("SELECT id, chat_id FROM orders ORDER BY id")]
-        self.assertEqual(remaining, [(1, 2), (2, 5)])
-        self.insert_order(6, "Next customer")
-        self.assertEqual(self.db.execute("SELECT id FROM orders WHERE chat_id=6").fetchone()[0], 3)
-
-    def test_renumber_failure_rolls_back_entire_deletion(self):
-        self.insert_order(101, "Customer X")
-        self.insert_order(202, "Customer Y")
-        self.db.execute("""CREATE TRIGGER block_renumber BEFORE UPDATE OF id ON orders
-            BEGIN SELECT RAISE(ABORT, 'simulated failure'); END""")
-        with self.assertRaises(self.bot.sqlite3.IntegrityError):
-            self.text(999, "/delete 1")
-        self.assertEqual([row[0] for row in self.db.execute("SELECT id FROM orders ORDER BY id")], [1, 2])
-        self.assertEqual(self.db.execute("SELECT count(*) FROM retired_order_skus").fetchone()[0], 0)
-        self.assertEqual(self.db.execute("SELECT seq FROM sqlite_sequence WHERE name='orders'").fetchone()[0], 2)
+        self.db.close()
+        self.db = self.bot.connect()
+        self.insert_order(303, "Customer Z")
+        self.assertEqual([row[0] for row in self.db.execute("SELECT id FROM orders")], [3])
 
     def test_deleted_order_keeps_its_product_sku_reserved_after_restart(self):
         self.insert_order(101, "Customer X")
