@@ -457,8 +457,8 @@ class NotificationTests(BotTestCase):
         self.restock_request()
         self.callback(101, "restock:p0001", 99)
         self.assertEqual(self.db.execute("SELECT count(*) FROM restock_requests").fetchone()[0], 1)
-        self.text(999, "/stock p0001 3")
-        self.text(999, "/stock p0001 4")
+        self.text(999, "/stock p0001 13")
+        self.text(999, "/stock p0001 14")
         self.db.close()
         self.db = self.bot.connect()
         self.calls.clear()
@@ -469,17 +469,17 @@ class NotificationTests(BotTestCase):
         self.assertIn("Test watch", self.sent_text())
         self.assertEqual(self.db.execute("SELECT count(*) FROM restock_requests").fetchone()[0], 0)
         self.text(999, "/stock p0001 0")
-        self.text(999, "/stock p0001 3")
+        self.text(999, "/stock p0001 13")
         self.calls.clear()
         self.deliver(start=200)
         self.assertEqual(self.recipients(), [])
 
     def test_restock_can_be_requested_again_for_next_outage(self):
         self.restock_request()
-        self.text(999, "/stock p0001 3")
+        self.text(999, "/stock p0001 13")
         self.deliver()
         self.restock_request()
-        self.text(999, "/stock p0001 1")
+        self.text(999, "/stock p0001 11")
         self.calls.clear()
         self.deliver(start=200)
         self.assertEqual(self.recipients(), [101])
@@ -487,7 +487,7 @@ class NotificationTests(BotTestCase):
     def test_unsubscribe_cancels_pending_and_is_scoped_to_customer(self):
         self.restock_request(101)
         self.callback(202, "restock:p0001", 99)
-        self.text(999, "/stock p0001 3")
+        self.text(999, "/stock p0001 13")
         self.callback(101, "unrestock:p0001", 99)
         self.calls.clear()
         self.deliver()
@@ -519,7 +519,7 @@ class NotificationTests(BotTestCase):
         self.restock_request()
         self.callback(101, "arrival:on:all", 99)
         self.text(999, "/announce p0001")
-        self.text(999, "/stock p0001 3")
+        self.text(999, "/stock p0001 13")
         self.text(101, "/notifications off")
         self.calls.clear()
         self.deliver()
@@ -538,7 +538,7 @@ class NotificationTests(BotTestCase):
 
     def test_deleted_catalog_product_cancels_delivery_and_sku_stays_reserved(self):
         self.restock_request()
-        self.text(999, "/stock p0001 3")
+        self.text(999, "/stock p0001 13")
         self.bot.save_products({})
         self.bot.sync_products(self.products, self.db)
         self.calls.clear()
@@ -572,7 +572,7 @@ class NotificationTests(BotTestCase):
 
     def test_temporary_failure_retries_after_restart_without_repeating_success(self):
         self.restock_request()
-        self.text(999, "/stock p0001 3")
+        self.text(999, "/stock p0001 13")
         def fail(method, data, timeout=15):
             raise RuntimeError("Offline")
         self.bot.api = fail
@@ -591,7 +591,7 @@ class NotificationTests(BotTestCase):
     def test_rate_limit_defers_all_notifications_and_blocked_user_does_not_block_others(self):
         self.restock_request(101)
         self.callback(202, "restock:p0001", 99)
-        self.text(999, "/stock p0001 3")
+        self.text(999, "/stock p0001 13")
         def limited(method, data, timeout=15):
             raise self.bot.shop.TelegramError("Too many requests", 429, 120)
         self.bot.api = limited
@@ -612,12 +612,12 @@ class NotificationTests(BotTestCase):
 
     def test_stock_sold_out_again_defers_alert_until_available(self):
         self.restock_request()
-        self.text(999, "/stock p0001 3")
+        self.text(999, "/stock p0001 13")
         self.text(999, "/stock p0001 0")
         self.calls.clear()
         self.deliver()
         self.assertEqual(self.recipients(), [])
-        self.text(999, "/stock p0001 2")
+        self.text(999, "/stock p0001 12")
         self.calls.clear()
         self.deliver(start=161)
         self.assertEqual(self.recipients(), [101])

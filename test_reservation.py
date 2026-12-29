@@ -69,6 +69,33 @@ class ReservationTests(BotTestCase):
         self.assertEqual([row[0] for row in self.db.execute(
             "SELECT chat_id FROM notification_jobs WHERE kind='restock' AND status='pending'")], [202])
 
+    def test_leftover_below_minimum_is_sold_out_and_alerts_at_ten(self):
+        self.order(15)
+        self.assertEqual(self.stock(), 5)
+        self.calls.clear()
+        self.text(202, "/start p_p0001_channel")
+        self.assertIn("restock:p0001", self.calls[-1][1]["reply_markup"])
+        self.assertNotIn("order:p0001", self.calls[-1][1]["reply_markup"])
+        self.callback(202, "restock:p0001", 99)
+        jobs = "SELECT count(*) FROM notification_jobs WHERE kind='restock' AND status='pending'"
+        self.text(999, "/stock p0001 9")
+        self.assertEqual(self.db.execute(jobs).fetchone()[0], 0)
+        self.text(999, "/stock p0001 10")
+        self.assertEqual(self.db.execute(jobs).fetchone()[0], 1)
+
+    def test_alert_waits_if_stock_drops_below_minimum_before_delivery(self):
+        self.text(999, "/stock p0001 0")
+        self.callback(202, "restock:p0001", 99)
+        self.text(999, "/stock p0001 10")
+        self.text(999, "/stock p0001 9")
+        self.calls.clear()
+        self.bot.shop.process_notifications(self.db, self.products, "TestBot", self.bot.api, now=100)
+        self.assertEqual(self.calls, [])
+        self.text(999, "/stock p0001 10")
+        self.calls.clear()
+        self.bot.shop.process_notifications(self.db, self.products, "TestBot", self.bot.api, now=200)
+        self.assertEqual([data["chat_id"] for method, data in self.calls], [202])
+
     def test_untracked_product_stays_untracked(self):
         self.callback(101, "confirm", self.fill_form())
         self.status("cancelled")

@@ -47,9 +47,11 @@ ADMIN_CHAT_ID = os.environ.get("ADMIN_CHAT_ID", "").strip()
 CHANNEL_ID = os.environ.get("CHANNEL_ID", "").strip()
 PRODUCTS_PATH = Path(os.environ.get("PRODUCTS_PATH", ROOT / "products.json"))
 SOURCE_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{1,24}$")
-MIN_QUANTITY = 10
+MIN_QUANTITY = shop.MIN_QUANTITY
 WHATSAPP_URL = "https://wa.me/212781209365"
 WHATSAPP_LABEL = "💬 تقدر حتى تتاصل بينا فالواتساب"
+ORDER_LABEL = "🛍 طلب دابا"
+ADD_LABEL = "🧺 زيد للسلة"
 DETAIL_FIELDS = {"name": "السميّة كاملة", "phone": "نمرة التيليفون", "city": "المدينة",
                  "address": "العنوان كامل باش نوصلو ليك"}
 PRICE_PATTERN = re.compile(
@@ -109,7 +111,10 @@ def whatsapp_button(product=None, data=None, order=None):
     else:
         lines.append("بغيت نسولكم قبل ما نأكد الطلب.")
     if data.get("items"):
-        lines.append(admin.item_summary(data["items"]))
+        # Large carts would make the link too long; the total still covers everything.
+        lines.append(admin.item_summary(data["items"][:5]))
+        if len(data["items"]) > 5:
+            lines.append(f"+ {len(data['items']) - 5} موديلات أخرى")
         total = sum(item["quantity"] * item["price_dh"] for item in data["items"])
         lines.append(f"المجموع بلا التوصيل: {total} درهم")
     elif product:
@@ -435,14 +440,21 @@ def show_product(chat_id: int, product: dict, db: sqlite3.Connection, source: st
     sku = product["sku"]
     if include_photos:
         send_product_photos(chat_id, product, db)
-    unavailable = shop.stock(db, sku) == 0
-    buttons = [[("🔔 خبرني ملي يتوفر", f"restock:{sku}")]] if unavailable else [
-        [("🛍 طلب دابا", f"order:{sku}:{source}")]]
+    available = shop.stock(db, sku)
+    unavailable = shop.sold_out(db, sku)
+    buttons = [] if unavailable else [[(ORDER_LABEL, f"order:{sku}:{source}")]]
+    if available != 0:
+        buttons.append([(ADD_LABEL, f"add:{sku}:{source}")])
+    if unavailable:
+        buttons.append([("🔔 خبرني ملي يتوفر", f"restock:{sku}")])
+    buttons += basket_button(db, chat_id)
     buttons.append([whatsapp_button(product)])
     send_order(db, chat_id,
          f"الثمن: {product['price_dh']} درهم للقطعة\n"
          "ثمن التوصيل غادي نتافقو عليه ملي نأكدو الطلب."
-         + ("\nسالَا دابا. كليكي باش نخبروك ملي يرجع." if unavailable else ""), buttons)
+         + ("\nسالَا دابا. كليكي باش نخبروك ملي يرجع." if available == 0 else
+            f"\nباقي غير {available} قطع. تقدر تزيدهم للسلة مع موديلات أخرى باش تجمع {MIN_QUANTITY} قطع." if unavailable else
+            f"\n\nبغيتي كتر من موديل؟ زيد كل واحد للسلة، ومن بعد كليكي على «{ORDER_LABEL}» مرة وحدة."), buttons)
 
 
 def start(chat_id: int, payload: str, products: dict, db: sqlite3.Connection) -> None:
@@ -456,8 +468,18 @@ def start(chat_id: int, payload: str, products: dict, db: sqlite3.Connection) ->
                 if SOURCE_PATTERN.fullmatch(source):
                     show_product(chat_id, products[sku], db, source, include_photos=True)
                     return
+    show_catalog(chat_id, products, db)
+
+
+def basket_button(db, chat_id):
+    quantity = sum(row["quantity"] for row in basket_rows(db, chat_id))
+    return [[(f"🧺 نشوف السلة ({quantity})", "basket:show")]] if quantity else []
+
+
+def show_catalog(chat_id, products, db):
     send_order(db, chat_id, "مرحبا بيك 👋 اختار شنو عجبك:\nباش نخبروك بالجديد: /notifications",
-         [[(f"{p['name']} — {p['price_dh']} DH", f"view:{p['sku']}")] for p in products.values()])
+         [[(f"{p['name']} — {p['price_dh']} DH", f"view:{p['sku']}")] for p in products.values()]
+         + basket_button(db, chat_id))
 
 
 def publish_album(chat_id: int, media_group_id: str, sku: str, is_publish: bool,
@@ -728,18 +750,21 @@ def show_basket(chat_id, products, db):
     total = 0
     for row in rows:
         p = products.get(row["sku"])
-        label = p["name"][:60] if p else row["sku"] + " (غير متاح)"
+        label = p["name"][:60] if p else row["sku"] + " (ما متوفرش)"
         subtotal = p["price_dh"] * row["quantity"] if p else 0
         total += subtotal
         lines.append(f"{label} × {row['quantity']} — {subtotal} DH")
         buttons.append([(f"✏️ {label}", f"basket:edit:{row['sku']}"),
-                        ("✖ حذف", f"basket:remove:{row['sku']}")])
-    lines.append(f"\n{sum(row['quantity'] for row in rows)} قطعة — {total} DH (بلا التوصيل)")
+                        ("✖ نحيدو", f"basket:remove:{row['sku']}")])
+    quantity = sum(row["quantity"] for row in rows)
+    lines.append(f"\n{quantity} قطعة — {total} DH (بلا التوصيل)")
     if rows:
-        buttons.append([("✅ نكمل الطلب", "basket:checkout")])
+        if quantity < MIN_QUANTITY:
+            lines.append(f"باقي خاصك تزيد {MIN_QUANTITY - quantity} باش تقدر تطلب.")
+        buttons.append([(ORDER_LABEL, "basket:checkout")])
     else:
         lines.append("السلة خاوية")
-    buttons.append([("🛍 نكمل نتقدّى", "basket:shop")])
+    buttons.append([("➕ نزيد موديل آخر", "basket:shop")])
     send_order(db, chat_id, "\n".join(lines), buttons)
 
 
@@ -751,7 +776,7 @@ def basket_callback(chat_id, command, products, db):
     db.execute("DELETE FROM sessions WHERE chat_id=?", (chat_id,))
     db.commit()
     if command == "basket:shop":
-        start(chat_id, "", products, db)
+        show_catalog(chat_id, products, db)
     elif command == "basket:show":
         show_basket(chat_id, products, db)
     elif command == "basket:checkout":
@@ -785,6 +810,10 @@ def basket_callback(chat_id, command, products, db):
         if sku not in products:
             send(chat_id, "المنتج ما متوفرش. حيدو من /basket.")
             return True
+        available = shop.stock(db, sku)
+        if available == 0:
+            show_product(chat_id, products[sku], db)
+            return True
         if not existing and len(basket_rows(db, chat_id)) >= 20:
             send(chat_id, "تقدر تزيد حتى لـ 20 موديل فالسلة. بدّل /basket الأول.")
             return True
@@ -792,8 +821,8 @@ def basket_callback(chat_id, command, products, db):
         send_order(db, chat_id, f"{products[sku]['name']}\n"
                    f"الكمية دابا: {existing['quantity'] if existing else 0}\n"
                    "كتب شحال بغيتي من هاد الموديل (1–1000)، ولا 0 باش تحيدو.\n"
-                   "\n"
-                   "تقدر تخلط الموديلات باش تجمع 10 قطع.")
+                   + (f"كاين دابا: {available}\n" if available is not None else "")
+                   + "\nتقدر تخلط الموديلات باش تجمع 10 قطع.")
     return True
 
 
@@ -811,12 +840,14 @@ def confirm_basket(chat_id, data, products, db):
     with db:
         cursor = db.execute("""INSERT INTO orders
             (chat_id, sku, product_name, unit_price_dh, quantity, customer_name, phone,
-             city, address, source, admin_key, items_json, total_dh, reserved_json)
-            VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+             city, address, source, admin_key, items_json, total_dh, reserved_json,
+             description, note_audio_json)
+            VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (chat_id, items[0]["sku"], "Mixed basket", quantity, data["name"], data["phone"],
              data["city"], data["address"], ", ".join(dict.fromkeys(item["source"] for item in items)),
              admin.uuid.uuid4().hex, json.dumps(items, ensure_ascii=False), total,
-             json.dumps(shop.take_stock(db, items))))
+             json.dumps(shop.take_stock(db, items)), data.get("description", ""),
+             json.dumps(data["note_audio"]) if data.get("note_audio") else None))
         db.execute("DELETE FROM basket_items WHERE chat_id=?", (chat_id,))
         db.execute("DELETE FROM sessions WHERE chat_id=?", (chat_id,))
         db.executemany("INSERT OR IGNORE INTO retired_order_skus VALUES (?)", ((item["sku"],) for item in items))
@@ -826,7 +857,8 @@ def confirm_basket(chat_id, data, products, db):
         send_order_audio(ADMIN_CHAT_ID, order)
     except RuntimeError as exc:
         print(f"Admin notification failed for order #{order['id']}: {exc}", file=sys.stderr)
-    send(chat_id, f"✅ تسجّل الطلب ديالك #{order['id']}.\nباش تشوف الطلب ديالك: /orders",
+    send(chat_id, f"✅ تسجّل الطلب ديالك #{order['id']}. غادي نتاصلو بيك باش نأكدو التوصيل.\n\n"
+         "📦 باش تشوف الطلبات ديالك فوقتما بغيتي، كتب /orders",
          [[whatsapp_button(order=order)]])
     clean_order_chat(db, chat_id)
 
@@ -859,7 +891,7 @@ def handle_text(message: dict, products: dict, db: sqlite3.Connection, bot_usern
         edit_published_product(chat_id, raw, products, db, bot_username)
         return
     if raw == "/basket":
-        start(chat_id, "", products, db)
+        basket_callback(chat_id, "basket:show", products, db)
         return
     if raw.startswith("/start"):
         admin.clear_editor(db, chat_id)
@@ -1067,7 +1099,7 @@ def next_detail(chat_id: int, data: dict, products: dict, db: sqlite3.Connection
             put_session(db, chat_id, field, data)
             send_order(db, chat_id, label + "؟")
             return
-    if not data.get("note_complete") and "items" not in data:
+    if not data.get("note_complete"):
         ask_order_note(chat_id, data, db, product=products.get(data.get("sku")))
         return
     if "items" in data:
@@ -1164,9 +1196,10 @@ def review_order(chat_id: int, p: dict, data: dict, db: sqlite3.Connection) -> N
             + admin.item_summary(data["items"])
             + f"\n\nالمجموع بلا التوصيل: {total} DH\n"
             + "\n".join(f"{label}: {data[field]}" for field, label in DETAIL_FIELDS.items())
-            + "\n\nملي تأكد الطلب، معلومات التوصيل ديالك غادي توصل للبائع.",
+            + "\n\n" + note_summary(data) + "\n\nملي تأكد الطلب، معلومات التوصيل ديالك غادي توصل للبائع.",
             [[("✅ نأكد الطلب", "confirm"), ("❌ نلغي", "cancel")],
-             [("✏️ نبدّل معلومات التوصيل", "details:edit"), ("🧺 تعديل السلة", "basket:show")],
+             [("✏️ نبدّل معلومات التوصيل", "details:edit"), ("✏️ التفاصيل ديال الطلب", "note:edit")],
+             [("🧺 نبدّل السلة", "basket:show")],
              [whatsapp_button(data=data)]])
         data["confirm_message_id"] = message["message_id"]
         put_session(db, chat_id, "confirm", data)
@@ -1192,14 +1225,11 @@ def check_stock(chat_id: int, sku: str, quantity: int, products: dict, db: sqlit
         send(chat_id, "هاد المنتج ما بقاش متوفر. كتب /start واختار شي واحد آخر.")
         return False
     available = shop.stock(db, sku)
-    if available == 0:
+    if shop.sold_out(db, sku):
         show_product(chat_id, products[sku], db)
         return False
     if not MIN_QUANTITY <= quantity <= 1000:
         send_order(db, chat_id, "الطلب كيبدا من 10 قطع. كتب شحال بغيتي، من 10 حتى لـ 1000.")
-        return False
-    if available is not None and available < MIN_QUANTITY:
-        send_order(db, chat_id, f"باقي غير {available} قطع دابا، والطلب كيبدا من 10. عاود جرّب ملي يتزاد المخزون.")
         return False
     if available is not None and quantity > available:
         send_order(db, chat_id, f"باقي {available} قطع دابا. كتب كمية أقل.")
@@ -1281,10 +1311,9 @@ def handle_callback(callback: dict, products: dict, db: sqlite3.Connection) -> N
         return
     if shop.notification_callback(db, products, chat_id, command, send):
         return
-    if command.startswith("add:"):
-        command = "order:" + command[4:]
-    elif command.startswith("basket:"):
-        start(chat_id, "", products, db)
+    if command.startswith(("add:", "basket:")):
+        remember_order_message(db, chat_id, callback["message"]["message_id"])
+        basket_callback(chat_id, command, products, db)
         return
     if command.startswith("audio:"):
         if admin.is_admin(db, ADMIN_CHAT_ID, chat_id):
