@@ -121,7 +121,7 @@ def edit_link(db, products, chat_id, target, username, url, *, api, save_product
                 lines = [line for line in lines[1:] if line.strip() and not set(line.strip()) <= {'─'}
                          and line.strip() not in {"🛍 اطلب الآن | Order now", "الحد الأدنى: 10 قطع | Minimum: 10 pieces",
                                                   "🛍 اطلب الآن", "الحد الأدنى: 10 قطع",
-                                                  "🛍 طلب دابا", "الطلب كيبدا من 10 قطع",
+                                                  "🛍 طلب دابا", "🧺 زيد للسلة", "الطلب كيبدا من 10 قطع",
                                                   "💬 تقدر حتى تتاصل بينا فالواتساب"}]
                 lines = [line.replace("🟨  ", "").replace("  ·  للوحدة | per item", "")
                          .replace("  ·  للوحدة", "").replace("  ·  للقطعة", "") for line in lines]

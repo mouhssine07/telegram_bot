@@ -165,6 +165,7 @@ class ChannelLinkTests(BotTestCase):
         self.assertEqual(self.products['p0002']['name'], 'Gold watch')
         self.assertEqual(self.edits()[0][1]['caption'].count('LUXEVISTA'), 1)
         self.assertEqual(self.edits()[0][1]['caption'].count('طلب دابا'), 1)
+        self.assertEqual(self.edits()[0][1]['caption'].count('زيد للسلة'), 1)
         self.assertNotIn('للقطعة', self.products['p0002']['description'])
 
     def test_historical_arabic_caption_is_imported_without_duplicate_wrapper(self):

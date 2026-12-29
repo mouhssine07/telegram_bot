@@ -52,6 +52,8 @@ WHATSAPP_URL = "https://wa.me/212781209365"
 WHATSAPP_LABEL = "💬 تقدر حتى تتاصل بينا فالواتساب"
 ORDER_LABEL = "🛍 طلب دابا"
 ADD_LABEL = "🧺 زيد للسلة"
+UPDATE_COMMANDS = {"/update-pannel", "/update-panel", "/update_pannel", "/update_panel"}
+POST_UPDATE_INTERVAL = 3  # Seconds between products, to stay within Telegram's limits.
 DETAIL_FIELDS = {"name": "السميّة كاملة", "phone": "نمرة التيليفون", "city": "المدينة",
                  "address": "العنوان كامل باش نوصلو ليك"}
 PRICE_PATTERN = re.compile(
@@ -179,6 +181,10 @@ def product_post_caption(product: dict, bot_username: str, source: str,
     append("🛍 طلب دابا", "bold")
     entities.append({**entities[-1], "type": "text_link",
                      "url": f"https://t.me/{bot_username}?start=p_{product['sku']}_{source}"})
+    append("\n\n")
+    append(ADD_LABEL, "bold")
+    entities.append({**entities[-1], "type": "text_link",
+                     "url": f"https://t.me/{bot_username}?start=a_{product['sku']}_{source}"})
     append("\n\n")
     append(WHATSAPP_LABEL, "text_link", url=whatsapp_button(product)["url"])
     if len(caption.encode("utf-16-le")) // 2 > 1024:
@@ -336,6 +342,11 @@ def connect() -> sqlite3.Connection:
         chat_id INTEGER NOT NULL, sku TEXT NOT NULL, quantity INTEGER NOT NULL,
         source TEXT NOT NULL, PRIMARY KEY (chat_id, sku)
     )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS post_update_jobs (
+        sku TEXT PRIMARY KEY, actor_chat_id INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+        attempts INTEGER NOT NULL DEFAULT 0, next_attempt REAL NOT NULL,
+        updated INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT ''
+    )""")
     db.execute("""CREATE TABLE IF NOT EXISTS post_caption_overrides (
         target_chat_id TEXT NOT NULL, original_message_id INTEGER NOT NULL,
         caption_message_id INTEGER NOT NULL,
@@ -459,13 +470,18 @@ def show_product(chat_id: int, product: dict, db: sqlite3.Connection, source: st
 
 def start(chat_id: int, payload: str, products: dict, db: sqlite3.Connection) -> None:
     cancel(db, chat_id)
-    # Deep link: ?start=p_SKU_SOURCE ; source defaults to "channel".
-    if payload.startswith("p_"):
+    # Deep links: ?start=p_SKU_SOURCE opens a product, a_SKU_SOURCE adds it to the cart.
+    # The source defaults to "channel".
+    if payload.startswith(("p_", "a_")):
         remainder = payload[2:]
         for sku in sorted(products, key=len, reverse=True):
             if remainder == sku or remainder.startswith(sku + "_"):
                 source = remainder[len(sku) + 1:] if remainder != sku else "channel"
                 if SOURCE_PATTERN.fullmatch(source):
+                    if payload.startswith("a_"):
+                        send_product_photos(chat_id, products[sku], db)
+                        basket_callback(chat_id, f"add:{sku}:{source}", products, db)
+                        return
                     show_product(chat_id, products[sku], db, source, include_photos=True)
                     return
     show_catalog(chat_id, products, db)
@@ -522,6 +538,40 @@ def publish_album(chat_id: int, media_group_id: str, sku: str, is_publish: bool,
         send(chat_id, f"✅ نُشر ألبوم المنتج في {CHANNEL_ID} مع رابط الطلب في الوصف.")
     else:
         send(chat_id, f"معاينة الألبوم أعلاه ({len(rows)} صور منفصلة). للنشر، رد على الألبوم الأصلي بالأمر /publish {sku}.")
+
+
+def recorded_operations(posts, albums, caption, entities):
+    """Edits that bring a product's recorded publications up to date, plus unreadable records."""
+    markup = json.dumps({"inline_keyboard": []})
+    operations = {}
+    invalid_records = 0
+    for post in posts:
+        mid = post["channel_message_id"]
+        operations[("editMessageCaption", mid)] = {
+            "caption": caption, "caption_entities": json.dumps(entities, ensure_ascii=False),
+            "reply_markup": markup}
+    for album in albums:
+        try:
+            mids = json.loads(album["copied_message_ids"])
+            if not isinstance(mids, list) or not mids or not all(type(mid) is int and mid > 0 for mid in mids):
+                raise ValueError("Invalid message IDs")
+        except (ValueError, TypeError):
+            invalid_records += 1
+            continue
+        operations[("editMessageCaption", mids[0])] = {
+            "caption": caption, "caption_entities": json.dumps(entities, ensure_ascii=False)}
+        if album["cta_message_id"]:
+            operations[("editMessageText", album["cta_message_id"])] = {
+                "text": caption, "entities": json.dumps(entities, ensure_ascii=False),
+                "link_preview_options": json.dumps({"is_disabled": True}),
+                "reply_markup": markup}
+    return operations, invalid_records
+
+
+def caption_message_id(db, mid):
+    override = db.execute("SELECT caption_message_id FROM post_caption_overrides WHERE target_chat_id=? AND original_message_id=?",
+                          (CHANNEL_ID, mid)).fetchone()
+    return override[0] if override else mid
 
 
 def edit_published_product(chat_id, command, products, db, bot_username):
@@ -594,29 +644,7 @@ def edit_published_product(chat_id, command, products, db, bot_username):
     except RuntimeError as exc:
         send(chat_id, f"تعذّر تحديث المنشورات: {shop.error_message(exc)}")
         return
-    markup = json.dumps({"inline_keyboard": []})
-    operations = {}
-    invalid_records = 0
-    for post in posts:
-        mid = post["channel_message_id"]
-        operations[("editMessageCaption", mid)] = {
-            "caption": caption, "caption_entities": json.dumps(entities, ensure_ascii=False),
-            "reply_markup": markup}
-    for album in albums:
-        try:
-            mids = json.loads(album["copied_message_ids"])
-            if not isinstance(mids, list) or not mids or not all(type(mid) is int and mid > 0 for mid in mids):
-                raise ValueError("Invalid message IDs")
-        except (ValueError, TypeError):
-            invalid_records += 1
-            continue
-        operations[("editMessageCaption", mids[0])] = {
-            "caption": caption, "caption_entities": json.dumps(entities, ensure_ascii=False)}
-        if album["cta_message_id"]:
-            operations[("editMessageText", album["cta_message_id"])] = {
-                "text": caption, "entities": json.dumps(entities, ensure_ascii=False),
-                "link_preview_options": json.dumps({"is_disabled": True}),
-                "reply_markup": markup}
+    operations, invalid_records = recorded_operations(posts, albums, caption, entities)
     updated = unchanged = 0
     missing_message = False
     failures = []
@@ -624,9 +652,7 @@ def edit_published_product(chat_id, command, products, db, bot_username):
     for (method, mid), payload in operations.items():
         original_mid = mid
         if method == "editMessageCaption":
-            override = db.execute("SELECT caption_message_id FROM post_caption_overrides WHERE target_chat_id=? AND original_message_id=?",
-                                  (CHANNEL_ID, mid)).fetchone()
-            mid = repair_mid if repair_mid is not None else override[0] if override else mid
+            mid = repair_mid if repair_mid is not None else caption_message_id(db, mid)
         try:
             api(method, {"chat_id": CHANNEL_ID, "message_id": mid, **payload})
             updated += 1
@@ -655,6 +681,106 @@ def edit_published_product(chat_id, command, products, db, bot_username):
     if invalid_records:
         message += f"\nتم تجاوز {invalid_records} سجل ألبوم بسبب معرّفات رسائل غير صالحة."
     send(chat_id, message)
+
+
+def refresh_posts(db, product, bot_username):
+    """Edit every recorded channel post of one product. Temporary failures raise so the job can retry."""
+    sku = product["sku"]
+    try:
+        caption, entities = product_post_caption(product, bot_username, "channel")
+    except RuntimeError as exc:
+        return 0, [str(exc)]
+    where = " WHERE sku=? AND target_chat_id=?"
+    edits = [lambda row=row: channel_posts.update(db, row, product, bot_username, api, product_post_caption, order_link_keyboard)
+             for row in db.execute("SELECT * FROM channel_products" + where, (sku, CHANNEL_ID)).fetchall()]
+    operations, invalid = recorded_operations(
+        db.execute("SELECT channel_message_id FROM published_posts" + where, (sku, CHANNEL_ID)).fetchall(),
+        db.execute("SELECT copied_message_ids, cta_message_id FROM published_albums" + where, (sku, CHANNEL_ID)).fetchall(),
+        caption, entities)
+    for (method, mid), payload in operations.items():
+        if method == "editMessageCaption":
+            mid = caption_message_id(db, mid)
+        edits.append(lambda method=method, mid=mid, payload=payload: channel_posts.apply_edit(
+            api, method, {"chat_id": CHANNEL_ID, "message_id": mid, **payload}))
+    updated, failures = 0, ["سجل ديال ألبوم ما مقروش"] * invalid
+    for run in edits:
+        try:
+            run()
+            updated += 1
+        except shop.TelegramError as exc:
+            if exc.code == 429 or exc.code >= 500:
+                raise
+            failures.append(shop.error_message(exc))
+    return updated, failures
+
+
+def queue_post_updates(chat_id, products, db, now=None):
+    """Update all recorded channel posts in the background, without blocking customers."""
+    now = time.time() if now is None else now
+    if not CHANNEL_ID:
+        send(chat_id, "اضبط CHANNEL_ID في ملف .env وأعد تشغيل البوت أولًا.")
+        return
+    waiting = db.execute("SELECT count(*) FROM post_update_jobs WHERE status='pending'").fetchone()[0]
+    if waiting:
+        send(chat_id, f"التحديث خدام دابا. باقي {waiting} منتج. غادي نصيفط ليك النتيجة ملي يسالي.")
+        return
+    recorded = {row["sku"] for row in db.execute("""
+        SELECT sku FROM published_posts WHERE target_chat_id=:channel
+        UNION SELECT sku FROM published_albums WHERE target_chat_id=:channel
+        UNION SELECT sku FROM channel_products WHERE target_chat_id=:channel""", {"channel": CHANNEL_ID})}
+    skus = [sku for sku in products if sku in recorded]
+    missing = [sku for sku in products if sku not in recorded]
+    with db:
+        db.execute("DELETE FROM post_update_jobs")
+        db.executemany("INSERT INTO post_update_jobs(sku, actor_chat_id, next_attempt) VALUES (?, ?, ?)",
+                       ((sku, chat_id, now + index * POST_UPDATE_INTERVAL) for index, sku in enumerate(skus)))
+    text = (f"🔄 بدينا تحديث المنشورات ديال {len(skus)} منتج باش يبان فيهم «{ADD_LABEL}». غادي نصيفط ليك النتيجة ملي يسالي."
+            if skus else "ما كاين حتى منشور مسجل باش نحدثوه.")
+    if missing:
+        text += (f"\n\nهاد المنتجات ما عندهمش منشور مسجل فالقناة: {', '.join(missing[:30])}{'…' if len(missing) > 30 else ''}\n"
+                 "إلا كان عندهم منشور، صيفط /edit ومن بعد الرابط ديالو.")
+    send(chat_id, text)
+
+
+def process_post_updates(db, products, bot_username, now=None):
+    """Handle one queued product per tick; the queue survives restarts."""
+    now = time.time() if now is None else now
+    job = db.execute("SELECT * FROM post_update_jobs WHERE status='pending' ORDER BY next_attempt LIMIT 1").fetchone()
+    if job and job["next_attempt"] <= now:
+        updated, failures = 0, []
+        if job["sku"] in products:
+            try:
+                updated, failures = refresh_posts(db, products[job["sku"]], bot_username)
+            except RuntimeError as exc:
+                attempts = job["attempts"] + 1
+                if attempts < 6:
+                    delay = max(getattr(exc, "retry_after", 0), 10 * attempts)
+                    with db:
+                        # Slow the whole queue down: limits and outages affect every post.
+                        db.execute("UPDATE post_update_jobs SET next_attempt=next_attempt+? WHERE status='pending'",
+                                   (now - job["next_attempt"] + delay,))
+                        db.execute("UPDATE post_update_jobs SET attempts=? WHERE sku=?", (attempts, job["sku"]))
+                    return
+                failures = [shop.error_message(exc)]
+        with db:
+            db.execute("UPDATE post_update_jobs SET status='done', updated=?, error=? WHERE sku=?",
+                       (updated, " / ".join(dict.fromkeys(failures)), job["sku"]))
+            # Keep the spacing even after the bot was busy or stopped.
+            db.execute("UPDATE post_update_jobs SET next_attempt=next_attempt+? WHERE status='pending'",
+                       (now - job["next_attempt"],))
+    if db.execute("SELECT 1 FROM post_update_jobs WHERE status='pending'").fetchone():
+        return
+    done = db.execute("SELECT * FROM post_update_jobs ORDER BY sku").fetchall()
+    if not done:
+        return
+    failed = [row for row in done if row["error"]]
+    text = f"✅ سالينا التحديث: {sum(row['updated'] for row in done)} منشور محدّث، {len(done) - len(failed)} منتج بلا مشاكل."
+    if failed:
+        text += f"\n\n⚠️ {len(failed)} منتج فيهم مشكل:\n" + "\n".join(
+            f"{row['sku']}: {row['error'][:150]}" for row in failed[:20])
+    send(done[0]["actor_chat_id"], text)
+    with db:
+        db.execute("DELETE FROM post_update_jobs")
 
 
 def imported_sku_for_reply(db: sqlite3.Connection, chat_id: int, original: dict) -> str | None:
@@ -889,6 +1015,13 @@ def handle_text(message: dict, products: dict, db: sqlite3.Connection, bot_usern
     if raw.split(maxsplit=1)[:1] == ["/edit"]:
         admin.clear_editor(db, chat_id)
         edit_published_product(chat_id, raw, products, db, bot_username)
+        return
+    if raw.lower() in UPDATE_COMMANDS:
+        if not admin.is_admin(db, ADMIN_CHAT_ID, chat_id):
+            send(chat_id, "هاد الأمر غير للمسؤول.")
+            return
+        admin.clear_editor(db, chat_id)
+        queue_post_updates(chat_id, products, db)
         return
     if raw == "/basket":
         basket_callback(chat_id, "basket:show", products, db)
@@ -1456,7 +1589,8 @@ def main() -> None:
         try:
             # Shorter long polling tolerates home routers and proxies with low idle timeouts.
             due = db.execute("SELECT 1 FROM notification_jobs WHERE status='pending' AND next_attempt<=? LIMIT 1",
-                             (time.time(),)).fetchone()
+                             (time.time(),)).fetchone() or db.execute(
+                                 "SELECT 1 FROM post_update_jobs WHERE next_attempt<=? LIMIT 1", (time.time() + 10,)).fetchone()
             updates = api("getUpdates", {"timeout": 1 if due else 10, **({"offset": offset} if offset else {})}, timeout=15)
             consecutive_failures = 0
             for update in updates:
@@ -1472,6 +1606,7 @@ def main() -> None:
                 sync_products(products, db)
                 admin.retry_status_messages(db, send)
                 shop.process_notifications(db, products, username, api)
+                process_post_updates(db, products, username)
             except (OSError, ValueError, sqlite3.Error, RuntimeError) as exc:
                 print(f"Notification processing deferred: {type(exc).__name__}", file=sys.stderr)
         except (RuntimeError, json.JSONDecodeError) as exc:
