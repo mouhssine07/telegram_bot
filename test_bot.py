@@ -653,7 +653,7 @@ class NotificationTests(BotTestCase):
         self.assertIn("LUXEVISTA", copies[-1]["caption"])
         self.assertEqual(copies[0]["caption"], copies[-1]["caption"])
         self.assertTrue(json.loads(copies[-1]["caption_entities"]))
-        self.assertEqual(json.loads(copies[-1]["reply_markup"])["inline_keyboard"], [])
+        self.assertIn("c:1:p0001", copies[-1]["reply_markup"])
         self.assertIn("p_p0001_channel", copies[-1]["caption_entities"])
 
     def test_album_publish_keeps_album_flow_and_queues_arrival(self):
@@ -681,14 +681,17 @@ class NotificationTests(BotTestCase):
         self.assertIn("LUXEVISTA", media[0]["caption"])
         self.assertEqual(media[0]["caption_entities"][-1]["type"], "text_link")
         ctas = [data for method, data in self.calls if method == "sendMessage" and data["chat_id"] == "@testchannel"]
-        self.assertEqual(ctas, [])
+        self.assertEqual(len(ctas), 1)
+        self.assertIn("c:1:p0001", ctas[0]["reply_markup"])
+        self.assertEqual(json.loads(ctas[0]["reply_parameters"]), {"message_id": 50})
         self.assertIn("طلب دابا", media[0]["caption"])
-        self.assertIsNone(self.db.execute("SELECT cta_message_id FROM published_albums").fetchone()[0])
+        self.assertIn("زيد للسلة", media[0]["caption"])
+        self.assertIsNotNone(self.db.execute("SELECT cta_message_id FROM published_albums").fetchone()[0])
         self.bot.publish_album(999, "album", "p0001", True, self.products, self.db, "TestBot")
         self.assertEqual(sum(method == "sendMediaGroup" for method, data in self.calls), 2)
-        self.assertEqual(sum(method == "sendMessage" and data["chat_id"] == "@testchannel" for method, data in self.calls), 0)
+        self.assertEqual(sum(method == "sendMessage" and data["chat_id"] == "@testchannel" for method, data in self.calls), 1)
 
-    def test_album_needs_no_separate_button_and_retry_does_not_repost(self):
+    def test_album_stays_published_if_buttons_fail_and_retry_does_not_repost(self):
         self.bot.CHANNEL_ID = "@testchannel"
         for mid in [5, 6]:
             self.db.execute("INSERT INTO album_items VALUES (999, 'album', ?, ?, ?, NULL)",

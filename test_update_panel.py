@@ -1,6 +1,4 @@
 """Offline checks for the bulk channel update and add-to-cart links."""
-import json
-
 from test_bot import BotTestCase
 
 
@@ -45,8 +43,10 @@ class UpdatePanelTests(BotTestCase):
         self.assertEqual(self.edited(), [71, 72, 74])
         for method, data in self.calls:
             if method.startswith("editMessage"):
-                links = [e.get("url", "") for e in json.loads(data.get("caption_entities") or data["entities"])]
-                self.assertTrue(any("start=a_p000" in link for link in links))
+                is_album = data["message_id"] == 72
+                links = data.get("caption_entities") or data["entities"]
+                self.assertEqual("start=a_p000" in links, is_album)
+                self.assertEqual("c:1:p000" in data.get("reply_markup", ""), not is_album)
         self.assertEqual(len(self.reports()), 2)
         self.assertIn("3 منشور", self.reports()[1])
         self.assertFalse(any(method in ("sendPhoto", "copyMessage", "deleteMessage") for method, _ in self.calls))

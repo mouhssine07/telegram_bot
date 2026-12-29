@@ -78,7 +78,8 @@ You can also edit `products.json` to set the SKU, name, description, and **unit 
 | `/preview SKU` | Admin: reply to a prepared product post to preview it with an order link. |
 | `/publish SKU` | Admin: reply to a prepared product post to publish it in the channel. |
 | `/edit SKU` | Owner/team: update all recorded posts for this product in the configured channel, using its saved catalog details. No reply needed. |
-| `/update-pannel` or `/update_panel` | Owner/team: update every recorded channel post with the current layout, including the add-to-cart link. Runs in the background and reports when finished. |
+| `/pin-pannel` or `/pin_panel` | Owner/team: publish, update and pin the cart message in the channel. |
+| `/update-pannel` or `/update_panel` | Owner/team: update every recorded channel post with the current layout and cart buttons. Runs in the background and reports when finished. |
 | `/edit TELEGRAM_POST_LINK` | Owner/team: read a channel product post, import it under an automatic SKU, and apply LuxeVista formatting in place. Works for supported posts published manually too. |
 | `/edit SKU TELEGRAM_POST_LINK` | Owner/team: repair a single publication's caption reference and edit the actual post. Use Copy Link on the album photo carrying the caption. |
 | `/stock SKU` | Admin: see the current stock quantity, or whether stock is not tracked yet. |
@@ -100,9 +101,13 @@ Every product card has two choices:
 - **🛍 طلب دابا** orders that model alone: quantity (10-1000) -> delivery details -> optional note -> review -> confirm.
 - **🧺 زيد للسلة** adds it to a cart. The customer types a quantity from 1, adds other models, then taps **🛍 طلب دابا** once in the cart. The 10-piece minimum applies to the whole cart, with up to 20 models and 1000 pieces. Delivery details, text and voice notes, review, and stock reservation work the same way, and the seller receives one order listing every model.
 
-The cart survives `/cancel` and restarts, and is emptied when its order is confirmed. Adding to the cart does not reserve stock; confirming does. A direct order leaves the cart untouched. WhatsApp drafts list the first five models of a large cart and the full total. Channel posts carry both links: **🛍 طلب دابا** opens the product card, and **🧺 زيد للسلة** opens the bot and asks for the cart quantity.
+The cart survives `/cancel` and restarts, and is emptied when its order is confirmed. Adding to the cart does not reserve stock; confirming does. A direct order leaves the cart untouched. WhatsApp drafts list the first five models of a large cart and the full total. **Choosing products inside the channel.** Photo, video and text posts have cart buttons: **➖ 1**, **➕ 1**, **➕ 5**, **🧺 السلة ديالي** and **🛍 طلب دابا**. The first four keep the customer in the channel and answer with a popup only they can see. Telegram shows the same buttons to everyone, so a personal count cannot be displayed on the post itself. **🛍 طلب دابا** opens the bot with the filled cart, or the product card if the cart is empty. Stock limits are checked on each tap; pieces are reserved only at confirmation. A tap that reached the bot too late to answer is not counted, because the customer never saw a result.
 
-New posts get the cart link automatically. For existing posts, send `/update-pannel` once. The bot edits every post it has on record in the configured channel, one product about every 3 seconds, while customers can keep ordering. It respects Telegram's rate limits, resumes after a restart, and then reports how many posts were updated and which products had a problem. Nothing is reposted or deleted and no alerts are sent. Telegram does not let bots list a channel's history, so posts published by hand must first be imported with `/edit TELEGRAM_POST_LINK`; catalog products without a recorded post are listed when the update starts.
+Telegram albums cannot have buttons. A new album is followed by a short message carrying them. Albums already in the channel keep the **🧺 زيد للسلة** caption link, which opens the bot and uses the same cart.
+
+Send `/pin-pannel` to publish and pin one message explaining the cart, with the cart and order buttons. Sending it again updates the same message. The bot needs permission to post, edit and pin messages in the channel.
+
+New posts get the buttons automatically. For existing posts, send `/update-pannel` once. The bot edits every post it has on record in the configured channel, one product about every 3 seconds, while customers can keep ordering. It respects Telegram's rate limits, resumes after a restart, and then reports how many posts were updated and which products had a problem. Nothing is reposted or deleted and no alerts are sent. Telegram does not let bots list a channel's history, so posts published by hand must first be imported with `/edit TELEGRAM_POST_LINK`; catalog products without a recorded post are listed when the update starts.
 
 The description accepts up to 1000 characters, one Telegram voice message or audio file, or both text and audio. Customers can specify colors or other preferences, skip this step, edit it from review, or clear it. Sending new text replaces the text; new audio replaces the audio. Notes are specific to the order and are never reused from a customer's previous order.
 
@@ -195,7 +200,7 @@ Alerts are delivered while `python bot.py` is running. The queue survives restar
 1. Run the offline tests from this folder. They use temporary files and a simulated Telegram API, without reading your real `.env`, changing your real catalog/database, or starting the bot:
 
    ```powershell
-   python -B -m unittest -v test_bot test_admin_panel test_basket test_post_edit test_channel_posts test_order_notes test_whatsapp test_reservation test_status_messages test_update_panel
+   python -B -m unittest -v test_bot test_admin_panel test_basket test_post_edit test_channel_posts test_order_notes test_whatsapp test_reservation test_status_messages test_update_panel test_channel_cart
    ```
 
 2. Stop your running bot yourself with Ctrl+C, then start it yourself:

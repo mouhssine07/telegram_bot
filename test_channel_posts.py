@@ -49,7 +49,7 @@ class ChannelLinkTests(BotTestCase):
         self.assertEqual((method, data['chat_id'], data['message_id']), ('editMessageCaption', '-1001234', 713))
         self.assertIn('LUXEVISTA', data['caption'])
         self.assertIn('p_p0002_channel', data['caption_entities'])
-        self.assertEqual(json.loads(data['reply_markup'])['inline_keyboard'], [])
+        self.assertIn('c:1:p0002', data['reply_markup'])
         self.assertFalse(any(m in ('copyMessage', 'deleteMessage', 'sendMediaGroup') for m, d in self.calls))
         forwards = [d for m, d in self.calls if m == 'forwardMessage']
         self.assertEqual(forwards[0]['chat_id'], 999)
@@ -160,12 +160,12 @@ class ChannelLinkTests(BotTestCase):
 
     def test_existing_style_is_adopted_without_duplicate_brand_or_wrong_name(self):
         self.original['caption'], _ = self.bot.product_post_caption(
-            {'sku': 'old', 'name': 'Gold watch', 'description': 'Steel bracelet', 'price_dh': 150}, 'TestBot', 'channel')
+            {'sku': 'old', 'name': 'Gold watch', 'description': 'Steel bracelet', 'price_dh': 150}, 'TestBot', 'channel', album=True)
         self.edit()
         self.assertEqual(self.products['p0002']['name'], 'Gold watch')
         self.assertEqual(self.edits()[0][1]['caption'].count('LUXEVISTA'), 1)
         self.assertEqual(self.edits()[0][1]['caption'].count('طلب دابا'), 1)
-        self.assertEqual(self.edits()[0][1]['caption'].count('زيد للسلة'), 1)
+        self.assertEqual(self.edits()[0][1]['caption'].count('زيد للسلة'), 0)
         self.assertNotIn('للقطعة', self.products['p0002']['description'])
 
     def test_historical_arabic_caption_is_imported_without_duplicate_wrapper(self):

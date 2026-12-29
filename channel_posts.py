@@ -23,25 +23,43 @@ def apply_edit(api, method, payload):
             raise
 
 
-def update(db, row, product, username, api, caption, keyboard):
-    text, entities = caption(product, username, "channel")
-    markup = json.dumps({"inline_keyboard": []})
+def update(db, row, product, username, api, caption, keyboard, button_text):
+    is_album = bool(row["album_id"])
+    text, entities = caption(product, username, "channel", album=is_album)
+    markup = keyboard(username, product["sku"])
     payload = {"chat_id": row["channel_id"], "message_id": row["message_id"]}
     if row["kind"] == "text":
         payload.update(text=text, entities=json.dumps(entities, ensure_ascii=False), reply_markup=markup,
                        link_preview_options=json.dumps({"is_disabled": True}))
-        method = "editMessageText"
+        apply_edit(api, "editMessageText", payload)
     else:
         payload.update(caption=text, caption_entities=json.dumps(entities, ensure_ascii=False))
-        if not row["album_id"]:
-            payload["reply_markup"] = markup
-        method = "editMessageCaption"
-    apply_edit(api, method, payload)
-    if row["album_id"] and row["cta_message_id"]:
+        if is_album:
+            apply_edit(api, "editMessageCaption", payload)
+        elif not edit_with_buttons(api, {**payload, "reply_markup": markup}):
+            # Links do not always reveal that a photo belongs to an album, which cannot have buttons.
+            album_id = f"message:{row['message_id']}"
+            update(db, {**dict(row), "album_id": album_id}, product, username, api, caption, keyboard, button_text)
+            with db:
+                db.execute("UPDATE channel_products SET album_id=? WHERE channel_id=? AND message_id=?",
+                           (album_id, row["channel_id"], row["message_id"]))
+            return
+    if is_album and row["cta_message_id"]:
         apply_edit(api, "editMessageText", {
             "chat_id": row["channel_id"], "message_id": row["cta_message_id"],
-            "text": text, "entities": json.dumps(entities, ensure_ascii=False),
-            "reply_markup": markup, "link_preview_options": json.dumps({"is_disabled": True})})
+            "text": button_text(product), "reply_markup": markup})
+
+
+def edit_with_buttons(api, payload):
+    """Edit a caption and its buttons. False means Telegram did not accept buttons on this message."""
+    try:
+        result = api("editMessageCaption", payload)
+    except TelegramError as exc:
+        detail = str(exc).lower()
+        if exc.code != 400 or "message to edit not found" in detail:
+            raise
+        return "message is not modified" in detail
+    return not isinstance(result, dict) or bool(result.get("reply_markup")) and not result.get("media_group_id")
 
 
 def known_product(db, channel_id, target, mid):
@@ -75,7 +93,7 @@ def known_product(db, channel_id, target, mid):
 
 
 def edit_link(db, products, chat_id, target, username, url, *, api, save_products,
-              next_sku, parse_caption, caption, keyboard):
+              next_sku, parse_caption, caption, keyboard, button_text):
     link = re.fullmatch(r"https://t\.me/(?:(c)/([0-9]+)|([A-Za-z0-9_]+))/([1-9][0-9]*)(?:\?single)?", url)
     if not link or not target:
         raise ValueError("اضبط CHANNEL_ID أولًا، ثم استخدم /edit متبوعًا برابط المنشور مثل https://t.me/yourchannel/123.")
@@ -128,7 +146,7 @@ def edit_link(db, products, chat_id, target, username, url, *, api, save_product
             name, description, price = parse_caption("\n".join(lines))
             sku = next_sku(products, db)
             product = {"sku": sku, "name": name, "description": description, "price_dh": price}
-        caption(product, username, "channel")  # Validate length before reserving a product.
+        caption(product, username, "channel", album=bool(album_id))  # Validate length before reserving a product.
         file_id = original["photo"][-1]["file_id"] if kind == "photo" else original["video"]["file_id"] if kind == "video" else None
         with db:
             db.execute("""INSERT INTO channel_products
@@ -149,7 +167,7 @@ def edit_link(db, products, chat_id, target, username, url, *, api, save_product
     if sku not in products:
         raise ValueError(f"حُذف المنتج {sku} من الكتالوج. أعده قبل التعديل.")
     try:
-        update(db, row, products[sku], username, api, caption, keyboard)
+        update(db, row, products[sku], username, api, caption, keyboard, button_text)
     except RuntimeError as exc:
         raise RuntimeError(f"تم حفظ المنتج {sku}، لكن تعذّر تحديث منشور القناة أو زره: {error_message(exc)}. أعد إرسال نفس رابط /edit.") from exc
     return sku
