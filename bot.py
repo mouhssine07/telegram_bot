@@ -55,6 +55,7 @@ ADD_LABEL = "🧺 زيد للسلة"
 CART_LABEL = "🧺 السلة ديالي"
 PIN_COMMANDS = {"/pin-pannel", "/pin-panel", "/pin_pannel", "/pin_panel"}
 UPDATE_COMMANDS = {"/update-pannel", "/update-panel", "/update_pannel", "/update_panel"}
+POST_NOT_FOUND = "post-not-found"
 POST_UPDATE_INTERVAL = 3  # Seconds between products, to stay within Telegram's limits.
 DETAIL_FIELDS = {"name": "السميّة كاملة", "phone": "نمرة التيليفون", "city": "المدينة",
                  "address": "العنوان كامل باش نوصلو ليك"}
@@ -352,6 +353,7 @@ def connect() -> sqlite3.Connection:
         chat_id INTEGER NOT NULL, sku TEXT NOT NULL, quantity INTEGER NOT NULL,
         source TEXT NOT NULL, PRIMARY KEY (chat_id, sku)
     )""")
+    db.execute("CREATE TABLE IF NOT EXISTS missing_posts (sku TEXT PRIMARY KEY)")
     db.execute("""CREATE TABLE IF NOT EXISTS channel_cart_posts (
         target_chat_id TEXT PRIMARY KEY, message_id INTEGER NOT NULL
     )""")
@@ -441,21 +443,24 @@ def send_product_photos(chat_id: int, product: dict, db: sqlite3.Connection) -> 
     original = db.execute("""SELECT s.* FROM source_imports s WHERE s.sku=? AND NOT EXISTS (
         SELECT 1 FROM album_items a WHERE a.source_chat_id=s.source_chat_id
         AND a.source_message_id=s.source_message_id) ORDER BY s.rowid DESC LIMIT 1""", (sku,)).fetchone()
-    if not post and not original:
-        linked = db.execute("SELECT kind, file_id FROM channel_products WHERE sku=? AND file_id IS NOT NULL LIMIT 1", (sku,)).fetchone()
-        if linked:
-            try:
-                api("sendPhoto" if linked["kind"] == "photo" else "sendVideo",
-                    {"chat_id": chat_id, linked["kind"]: linked["file_id"], "caption": product["name"]})
-            except RuntimeError:
-                send(chat_id, "التصويرة ما بانتش دابا. تقدر تكمّل الطلب من هنا.")
-        return
-    try:
-        api("copyMessage", {"chat_id": chat_id,
-            "from_chat_id": post["target_chat_id"] if post else original["source_chat_id"],
-            "message_id": post["channel_message_id"] if post else original["source_message_id"],
-            "caption": product["name"], "reply_markup": json.dumps({"inline_keyboard": []})})
-    except RuntimeError:
+    sources = ([(post["target_chat_id"], post["channel_message_id"])] if post else []) + (
+        [(original["source_chat_id"], original["source_message_id"])] if original else [])
+    for from_chat_id, message_id in sources:
+        try:
+            api("copyMessage", {"chat_id": chat_id, "from_chat_id": from_chat_id, "message_id": message_id,
+                "caption": product["name"], "reply_markup": json.dumps({"inline_keyboard": []})})
+            return
+        except RuntimeError:
+            continue  # The channel post may have been deleted; try the next recorded copy.
+    linked = db.execute("SELECT kind, file_id FROM channel_products WHERE sku=? AND file_id IS NOT NULL LIMIT 1", (sku,)).fetchone()
+    if linked:
+        try:
+            api("sendPhoto" if linked["kind"] == "photo" else "sendVideo",
+                {"chat_id": chat_id, linked["kind"]: linked["file_id"], "caption": product["name"]})
+            return
+        except RuntimeError:
+            pass
+    if sources or linked:
         send(chat_id, "ما قدرناش نبيّنو التصويرة دابا. تقدر تشوفها فالقناة وتكمّل الطلب من هنا.")
 
 
@@ -608,14 +613,19 @@ def edit_published_product(chat_id, command, products, db, bot_username):
         send(chat_id, "هاد الأمر غير للمسؤول.")
         return
     parts = command.split()
-    if len(parts) == 2 and parts[1].startswith("https://"):
+    lost_sku = parts[1] if len(parts) == 3 and parts[1] in products and db.execute(
+        "SELECT 1 FROM missing_posts WHERE sku=?", (parts[1],)).fetchone() else None
+    if lost_sku or len(parts) == 2 and parts[1].startswith("https://"):
         try:
-            sku = channel_posts.edit_link(db, products, chat_id, CHANNEL_ID, bot_username, parts[1],
+            sku = channel_posts.edit_link(db, products, chat_id, CHANNEL_ID, bot_username, parts[-1],
                 api=api, save_products=save_products, next_sku=next_sku, parse_caption=parse_product_caption,
-                caption=product_post_caption, keyboard=channel_keyboard, button_text=album_button_text)
+                caption=product_post_caption, keyboard=channel_keyboard, button_text=album_button_text,
+                identify=lambda original: identify_post(original, products, db), expected=lost_sku)
         except (RuntimeError, ValueError, OSError, sqlite3.Error) as exc:
             send(chat_id, f"تعذّر إكمال تحديث المنشور: {shop.error_message(exc)}")
             return
+        with db:
+            db.execute("DELETE FROM missing_posts WHERE sku=?", (sku,))
         send(chat_id, f"✅ تم تحديث المنشور. المنتج: {sku}\n{products[sku]['name']} — {products[sku]['price_dh']} DH\n"
              f"لإدارة المنتج: /products. للتحديث لاحقًا: /edit {sku} أو نفس رابط المنشور.")
         return
@@ -732,16 +742,105 @@ def refresh_posts(db, product, bot_username):
             mid = caption_message_id(db, mid)
         edits.append(lambda method=method, mid=mid, payload=payload: channel_posts.apply_edit(
             api, method, {"chat_id": CHANNEL_ID, "message_id": mid, **payload}))
-    updated, failures = 0, ["سجل ديال ألبوم ما مقروش"] * invalid
+    updated, failures, not_found = 0, ["سجل ديال ألبوم ما مقروش"] * invalid, False
     for run in edits:
         try:
             run()
             updated += 1
         except shop.TelegramError as exc:
-            if exc.code == 429 or exc.code >= 500:
+            if retryable(exc):
                 raise
-            failures.append(shop.error_message(exc))
+            if "message to edit not found" in str(exc).lower():
+                not_found = True
+            else:
+                failures.append(shop.error_message(exc))
+    if not updated and not failures and recover_original_post(db, product, bot_username):
+        updated = 1
+    # An old deleted copy or button message does not matter while another post is up to date.
+    if not updated and not failures:
+        failures = [POST_NOT_FOUND]
     return updated, failures
+
+
+def retryable(exc):
+    code = getattr(exc, "code", 0)
+    return not isinstance(exc, shop.TelegramError) or code == 429 or code >= 500
+
+
+def link_post(db, product, bot_username, channel_id, message_id, kind="photo", album_id=None, file_id=None):
+    """Attach an existing channel post to a product and update it; keep the link only if the post is editable."""
+    key = (str(channel_id), message_id)
+    existing = db.execute("SELECT sku FROM channel_products WHERE channel_id=? AND message_id=?", key).fetchone()
+    if existing and existing["sku"] != product["sku"]:
+        raise ValueError(f"هاد المنشور مربوط بمنتج آخر: {existing['sku']}.")
+    if not existing:
+        with db:
+            db.execute("""INSERT INTO channel_products (channel_id, message_id, sku, target_chat_id, kind, album_id,
+                file_id, product_json, catalog_ready) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)""",
+                (*key, product["sku"], CHANNEL_ID, kind, album_id, file_id, json.dumps(product, ensure_ascii=False)))
+            db.execute("INSERT OR IGNORE INTO issued_links VALUES (?)", (product["sku"],))
+    row = db.execute("SELECT * FROM channel_products WHERE channel_id=? AND message_id=?", key).fetchone()
+    try:
+        channel_posts.update(db, row, product, bot_username, api, product_post_caption, channel_keyboard, album_button_text)
+    except RuntimeError as exc:
+        if not existing and not retryable(exc):
+            with db:
+                db.execute("DELETE FROM channel_products WHERE channel_id=? AND message_id=?", key)
+        raise
+    with db:
+        db.execute("DELETE FROM missing_posts WHERE sku=?", (product["sku"],))
+
+
+def recover_original_post(db, product, bot_username):
+    """Use the channel post a product was originally imported from, when its recorded copy is gone."""
+    origins = [row["origin_key"].split(":") for row in db.execute(
+        "SELECT origin_key FROM product_imports WHERE sku=? AND origin_key LIKE 'channel:%' ORDER BY rowid DESC",
+        (product["sku"],))]
+    if not origins:
+        return False
+    try:
+        channel_id = str(api("getChat", {"chat_id": CHANNEL_ID})["id"])
+    except shop.TelegramError as exc:
+        if retryable(exc):
+            raise
+        return False
+    for _, origin_channel, message_id in origins:
+        if origin_channel != channel_id:
+            continue
+        try:
+            link_post(db, product, bot_username, channel_id, int(message_id))
+            return True
+        except shop.TelegramError as exc:
+            if retryable(exc):
+                raise
+        except ValueError:
+            pass  # Another product already uses that post.
+    return False
+
+
+def identify_post(message, products, db):
+    """Find the product an existing channel post belongs to, or None for a new product."""
+    for entity in message.get("caption_entities") or message.get("entities") or []:
+        link = re.search(r"[?&]start=[pao]_([a-z0-9_-]+)", entity.get("url", ""), re.IGNORECASE)
+        if link:
+            for sku in sorted(products, key=len, reverse=True):
+                if link[1] == sku or link[1].startswith(sku + "_"):
+                    return sku
+    # Posts published by hand have no bot link: compare them with products whose post is missing.
+    text = (message.get("caption") or message.get("text") or "").strip()
+    missing = [products[row["sku"]] for row in db.execute("SELECT sku FROM missing_posts ORDER BY sku") if row["sku"] in products]
+    exact = [p["sku"] for p in missing if p.get("description", "").strip() == text]
+    if len(exact) == 1:
+        return exact[0]
+    try:
+        name, _, price = parse_product_caption(text)
+    except ValueError:
+        return None
+    matches = exact or [p["sku"] for p in missing if p["name"] == name and p["price_dh"] == price]
+    if len(matches) > 1:
+        raise ValueError(f"كاينين كتر من منتج بنفس السمية والثمن: {', '.join(matches[:10])}. "
+                         "صيفط /edit ومن بعد رمز المنتج ومن بعد رابط المنشور.")
+    return matches[0] if matches else None
 
 
 def queue_post_updates(chat_id, products, db, now=None):
@@ -757,18 +856,21 @@ def queue_post_updates(chat_id, products, db, now=None):
     recorded = {row["sku"] for row in db.execute("""
         SELECT sku FROM published_posts WHERE target_chat_id=:channel
         UNION SELECT sku FROM published_albums WHERE target_chat_id=:channel
-        UNION SELECT sku FROM channel_products WHERE target_chat_id=:channel""", {"channel": CHANNEL_ID})}
+        UNION SELECT sku FROM channel_products WHERE target_chat_id=:channel
+        UNION SELECT sku FROM product_imports WHERE origin_key LIKE 'channel:%'""", {"channel": CHANNEL_ID})}
     skus = [sku for sku in products if sku in recorded]
     missing = [sku for sku in products if sku not in recorded]
     with db:
         db.execute("DELETE FROM post_update_jobs")
+        db.execute("DELETE FROM missing_posts")
+        db.executemany("INSERT INTO missing_posts VALUES (?)", ((sku,) for sku in missing))
         db.executemany("INSERT INTO post_update_jobs(sku, actor_chat_id, next_attempt) VALUES (?, ?, ?)",
                        ((sku, chat_id, now + index * POST_UPDATE_INTERVAL) for index, sku in enumerate(skus)))
     text = (f"🔄 بدينا تحديث المنشورات ديال {len(skus)} منتج باش يبانو فيهم الأزرار ديال السلة. غادي نصيفط ليك النتيجة ملي يسالي."
             if skus else "ما كاين حتى منشور مسجل باش نحدثوه.")
     if missing:
         text += (f"\n\nهاد المنتجات ما عندهمش منشور مسجل فالقناة: {', '.join(missing[:30])}{'…' if len(missing) > 30 else ''}\n"
-                 "إلا كان عندهم منشور، صيفط /edit ومن بعد الرابط ديالو.")
+                 "إلا كان عندهم منشور فالقناة، حوّلو (Forward) للبوت.")
     send(chat_id, text)
 
 
@@ -795,6 +897,8 @@ def process_post_updates(db, products, bot_username, now=None):
         with db:
             db.execute("UPDATE post_update_jobs SET status='done', updated=?, error=? WHERE sku=?",
                        (updated, " / ".join(dict.fromkeys(failures)), job["sku"]))
+            if POST_NOT_FOUND in failures:
+                db.execute("INSERT OR IGNORE INTO missing_posts VALUES (?)", (job["sku"],))
             # Keep the spacing even after the bot was busy or stopped.
             db.execute("UPDATE post_update_jobs SET next_attempt=next_attempt+? WHERE status='pending'",
                        (now - job["next_attempt"],))
@@ -803,12 +907,18 @@ def process_post_updates(db, products, bot_username, now=None):
     done = db.execute("SELECT * FROM post_update_jobs ORDER BY sku").fetchall()
     if not done:
         return
-    failed = [row for row in done if row["error"]]
-    text = f"✅ سالينا التحديث: {sum(row['updated'] for row in done)} منشور محدّث، {len(done) - len(failed)} منتج بلا مشاكل."
+    failed = [row for row in done if row["error"] and row["error"] != POST_NOT_FOUND]
+    lost = [row for row in done if row["error"] == POST_NOT_FOUND]
+    text = f"✅ سالينا التحديث: {sum(row['updated'] for row in done)} منشور محدّث، {len(done) - len(failed) - len(lost)} منتج بلا مشاكل."
     if failed:
         text += f"\n\n⚠️ {len(failed)} منتج فيهم مشكل:\n" + "\n".join(
             f"{row['sku']}: {row['error'][:150]}" for row in failed[:20])
     send(done[0]["actor_chat_id"], text)
+    for offset in range(0, len(lost), 30):
+        send(done[0]["actor_chat_id"], f"🔎 المنشور ديالهم ما لقيناهش فالقناة ({len(lost)}):\n" + "\n".join(
+            f"{row['sku']} — {products.get(row['sku'], {}).get('name', '')[:60]}" for row in lost[offset:offset + 30])
+            + "\n\nإلا كان المنشور باقي فالقناة، حوّلو (Forward) للبوت وغادي نربطوه ونحدثوه. "
+            "ولا صيفط /edit ومن بعد رمز المنتج ومن بعد رابط المنشور.")
     with db:
         db.execute("DELETE FROM post_update_jobs")
 
@@ -942,7 +1052,8 @@ def imported_sku_for_reply(db: sqlite3.Connection, chat_id: int, original: dict)
     return row["sku"] if row else None
 
 
-def import_product_photo(message: dict, chat_id: int, products: dict, db: sqlite3.Connection) -> None:
+def import_product_photo(message: dict, chat_id: int, products: dict, db: sqlite3.Connection,
+                         bot_username: str) -> None:
     caption = message.get("caption", "").strip()
     if not admin.is_admin(db, ADMIN_CHAT_ID, chat_id):
         return
@@ -967,6 +1078,22 @@ def import_product_photo(message: dict, chat_id: int, products: dict, db: sqlite
     else:
         key = f"direct:{chat_id}:photo:{message['message_id']}"
     existing = db.execute("SELECT sku FROM product_imports WHERE origin_key=?", (key,)).fetchone()
+    if origin:
+        try:
+            sku = identify_post(message, products, db)
+            if not sku and existing and existing["sku"] in products and db.execute(
+                    "SELECT 1 FROM missing_posts WHERE sku=?", (existing["sku"],)).fetchone():
+                sku = existing["sku"]
+            if sku:
+                kind = "photo" if message.get("photo") else "video"
+                media = message["photo"][-1] if kind == "photo" else message["video"]
+                link_post(db, products[sku], bot_username, origin_chat["id"], origin["message_id"], kind,
+                          str(message["media_group_id"]) if message.get("media_group_id") else None, media["file_id"])
+                send(chat_id, f"✅ {sku} — {products[sku]['name']}: ربطنا المنشور وحدثناه فالقناة.")
+                return
+        except (RuntimeError, ValueError) as exc:
+            send(chat_id, f"ما قدرناش نربطو هاد المنشور: {shop.error_message(exc)}")
+            return
     if existing and existing["sku"] in products:
         sku = existing["sku"]
         status = "مستورد مسبقًا"
@@ -1154,10 +1281,10 @@ def handle_text(message: dict, products: dict, db: sqlite3.Connection, bot_usern
              message.get("caption", ""),
              json.dumps(message["caption_entities"], ensure_ascii=False) if message.get("caption_entities") else None))
         db.commit()
-        import_product_photo(message, chat_id, products, db)
+        import_product_photo(message, chat_id, products, db, bot_username)
         return
     if message.get("photo") or message.get("video"):
-        import_product_photo(message, chat_id, products, db)
+        import_product_photo(message, chat_id, products, db, bot_username)
         return
     raw = message.get("text", "").strip()
     if raw.split(maxsplit=1)[:1] == ["/edit"]:

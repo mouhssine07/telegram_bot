@@ -107,7 +107,9 @@ Telegram albums cannot have buttons. A new album is followed by a short message 
 
 Send `/pin-pannel` to publish and pin one message explaining the cart, with the cart and order buttons. Sending it again updates the same message. The bot needs permission to post, edit and pin messages in the channel.
 
-New posts get the buttons automatically. For existing posts, send `/update-pannel` once. The bot edits every post it has on record in the configured channel, one product about every 3 seconds, while customers can keep ordering. It respects Telegram's rate limits, resumes after a restart, and then reports how many posts were updated and which products had a problem. Nothing is reposted or deleted and no alerts are sent. Telegram does not let bots list a channel's history, so posts published by hand must first be imported with `/edit TELEGRAM_POST_LINK`; catalog products without a recorded post are listed when the update starts.
+New posts get the buttons automatically. For existing posts, send `/update-pannel` once. The bot edits every post it has on record in the configured channel, one product about every 3 seconds, while customers can keep ordering. It respects Telegram's rate limits, resumes after a restart, and then reports how many posts were updated and which products had a problem. Nothing is reposted or deleted and no alerts are sent. Telegram does not let bots list a channel's history, so the bot only knows posts it published or imported.
+
+**Products whose post was not found.** If the recorded message is gone, the bot first tries the channel post the product was originally imported from. A deleted old copy or button message is ignored when another post of the same product was updated. The remaining products are all listed by code and name. If such a post still exists in the channel, **forward it to the bot** (for an album, include the photo carrying the text): the bot recognises the product from its order link, or from its text among the missing products, links the post and updates it. If several missing products share the same name and price, use `/edit SKU TELEGRAM_POST_LINK`. Nothing is republished automatically.
 
 The description accepts up to 1000 characters, one Telegram voice message or audio file, or both text and audio. Customers can specify colors or other preferences, skip this step, edit it from review, or clear it. Sending new text replaces the text; new audio replaces the audio. Notes are specific to the order and are never reused from a customer's previous order.
 
@@ -200,7 +202,7 @@ Alerts are delivered while `python bot.py` is running. The queue survives restar
 1. Run the offline tests from this folder. They use temporary files and a simulated Telegram API, without reading your real `.env`, changing your real catalog/database, or starting the bot:
 
    ```powershell
-   python -B -m unittest -v test_bot test_admin_panel test_basket test_post_edit test_channel_posts test_order_notes test_whatsapp test_reservation test_status_messages test_update_panel test_channel_cart
+   python -B -m unittest -v test_bot test_admin_panel test_basket test_post_edit test_channel_posts test_order_notes test_whatsapp test_reservation test_status_messages test_update_panel test_channel_cart test_missing_posts
    ```
 
 2. Stop your running bot yourself with Ctrl+C, then start it yourself:

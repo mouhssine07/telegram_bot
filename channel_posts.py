@@ -93,7 +93,7 @@ def known_product(db, channel_id, target, mid):
 
 
 def edit_link(db, products, chat_id, target, username, url, *, api, save_products,
-              next_sku, parse_caption, caption, keyboard, button_text):
+              next_sku, parse_caption, caption, keyboard, button_text, identify, expected=None):
     link = re.fullmatch(r"https://t\.me/(?:(c)/([0-9]+)|([A-Za-z0-9_]+))/([1-9][0-9]*)(?:\?single)?", url)
     if not link or not target:
         raise ValueError("اضبط CHANNEL_ID أولًا، ثم استخدم /edit متبوعًا برابط المنشور مثل https://t.me/yourchannel/123.")
@@ -108,6 +108,8 @@ def edit_link(db, products, chat_id, target, username, url, *, api, save_product
         raise ValueError("فعّل صلاحية تبديل الميساجات للبوت فإدارة القناة، ومن بعد عاود جرّب.")
     channel_id, mid = str(channel["id"]), int(link[4])
     row = db.execute("SELECT * FROM channel_products WHERE channel_id=? AND message_id=?", (channel_id, mid)).fetchone()
+    if row and expected and row["sku"] != expected:
+        raise ValueError(f"هاد المنشور مربوط بمنتج آخر: {row['sku']}.")
     if not row:
         # Bot API has no arbitrary getMessage method. Forward to the requesting admin only.
         try:
@@ -122,6 +124,9 @@ def edit_link(db, products, chat_id, target, username, url, *, api, save_product
         if not raw:
             raise ValueError("هاد التصويرة ما فيهاش الوصف. كوپي الرابط ديال تصويرة الألبوم اللي فيها السمية والثمن.")
         sku, cta, known_album = known_product(db, channel_id, target, mid)
+        if expected and sku and sku != expected:
+            raise ValueError(f"هاد المنشور مربوط بمنتج آخر: {sku}.")
+        sku = sku or expected or identify(original)
         album_id = original.get("media_group_id") or known_album
         if not sku and album_id:
             sibling = db.execute("SELECT sku FROM channel_products WHERE channel_id=? AND album_id=?",
