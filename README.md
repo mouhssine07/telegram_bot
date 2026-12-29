@@ -73,7 +73,7 @@ You can also edit `products.json` to set the SKU, name, description, and **unit 
 | `/link SKU source` | Admin: create a product link with a source label. |
 | `/orders` | Customer: show their own 10 most recent orders. Admin: show the latest 10 orders across customers. |
 | `/orders 2` | Show the next page of older orders; the same ownership restrictions apply on every page. |
-| `/confirm 2` | Owner/team: confirm order #2 and send its customer an Arabic and English confirmation. |
+| `/confirm 2` | Owner/team: confirm order #2 and send its customer a Darija confirmation. |
 | `/delete 2` | Main admin only: permanently delete order #2. Other orders keep their numbers. |
 | `/preview SKU` | Admin: reply to a prepared product post to preview it with an order link. |
 | `/publish SKU` | Admin: reply to a prepared product post to publish it in the channel. |
@@ -81,7 +81,7 @@ You can also edit `products.json` to set the SKU, name, description, and **unit 
 | `/edit TELEGRAM_POST_LINK` | Owner/team: read a channel product post, import it under an automatic SKU, and apply LuxeVista formatting in place. Works for supported posts published manually too. |
 | `/edit SKU TELEGRAM_POST_LINK` | Owner/team: repair a single publication's caption reference and edit the actual post. Use Copy Link on the album photo carrying the caption. |
 | `/stock SKU` | Admin: see the current stock quantity, or whether stock is not tracked yet. |
-| `/stock SKU 5` | Admin: set the available quantity to 5 (not add 5). Use 0 for unavailable. |
+| `/stock SKU 5` | Admin: set the quantity available for sale to 5 (not add 5), excluding pieces already reserved by orders. Use 0 for unavailable. |
 | `/category SKU women collections` | Admin: replace the product's categories. Set these before first publication. |
 | `/category SKU` | Admin: see categories. `/category SKU none` clears them. |
 | `/announce SKU` | Admin: queue a new-arrival alert without publishing a channel post; once per SKU. |
@@ -100,7 +100,7 @@ The description accepts up to 1000 characters, one Telegram voice message or aud
 
 The admin receives the description on the order card and the audio as a playable message labeled with the order number. Admin/team order cards include **Play order audio** for later replay, including after a restart. Playback requires current admin access. The database stores the audio file ID for reuse through Telegram's [sendVoice](https://core.telegram.org/bots/api#sendvoice) or [sendAudio](https://core.telegram.org/bots/api#sendaudio). If audio delivery fails, the order stays saved and the admin can replay it from `/orders`. Database columns are added automatically on restart; existing orders are preserved.
 
-Stock remains manual and delivery is excluded from totals.
+Confirmed orders reserve stock automatically. Delivery is excluded from totals.
 
 After quantity selection, returning customers see their name, phone, city, and address from their latest saved order for the same Telegram account. They can continue with these details or edit just one field at a time. Missing or invalid details are requested before the final review. New customers complete the usual form, and everyone can edit delivery details from the review screen. Arabic guidance explains that reuse does not submit an order: final confirmation is still required. Edited details become available for future orders only after the new order is submitted; cancellation leaves previous orders unchanged. No extra profile database is created, and historical order details are preserved. If all of a customer's orders are permanently deleted, they enter their details again.
 
@@ -126,7 +126,7 @@ Start the bot yourself as usual with `python bot.py`, then send `/admin` in your
 
 Teammates can view all customer orders, update statuses, import/edit products, manage stock/categories, create links, publish products, and queue arrival announcements. New order alerts continue to go to the main admin; teammates open `/admin` or `/orders` to manage them. Ordinary customers retain access only to their own `/orders`, without admin buttons.
 
-**Order status:** new order alerts and admin/team `/orders` results include Confirmed, Shipped, Delivered, Cancelled, and Reopen buttons. The panel also filters and pages through orders by status. Cancellation changes the status and keeps the order in history; it does not delete it. You can correct a status using the latest card. Status changes never adjust stock. Customers see their current status through `/orders`. Confirming through the Confirmed button or `/confirm ORDER_NUMBER` also sends the customer an Arabic and English confirmation with their order number, product, quantity, saved product total, and `/orders` instructions. Repeated confirmation of an already confirmed order and outdated buttons do not resend it; changing away from confirmed and confirming again sends a fresh message. Other statuses do not send customer messages. If delivery fails, the admin sees a warning and the order remains confirmed; there is no automatic retry for this message.
+**Order status:** new order alerts and admin/team `/orders` results include Confirmed, Shipped, Delivered, Cancelled, and Reopen buttons. The panel also filters and pages through orders by status. Cancellation changes the status and keeps the order in history; it does not delete it. You can correct a status using the latest card. Cancelling an order before it ships returns its reserved pieces to stock; reopening it reserves them again, or is refused if there are not enough left. Customers see their current status through `/orders`. Confirming through the Confirmed button or `/confirm ORDER_NUMBER` also sends the customer a Darija confirmation with their order number, product, quantity, saved product total, and `/orders` instructions. Repeated confirmation of an already confirmed order and outdated buttons do not resend it; changing away from confirmed and confirming again sends a fresh message. Other statuses do not send customer messages. If delivery fails, the admin sees a warning and the order remains confirmed; there is no automatic retry for this message.
 
 Buttons use an internal permanent reference, so they always act on their own order. A deleted order's buttons stop working. An outdated button cannot overwrite a newer status change; the bot returns a fresh card instead. Status changes record the acting admin and time in SQLite. Existing orders are upgraded automatically on your next start without changing their original details. Old alerts sent before this update have no buttons; open `/orders` to get new cards.
 
@@ -152,7 +152,14 @@ Keep `admin_panel.py` and `shop_updates.py` beside `bot.py`. Both use only Pytho
 
 ## Stock and opt-in alerts
 
-Stock changes **only when the admin sets it**. Confirming, cancelling, or deleting orders does not change the quantity. Set the actual remaining quantity regularly; several customers can each order up to the last quantity you entered. There is no automatic stock reservation.
+When a customer confirms an order, its pieces are **reserved immediately** and leave the available stock, so two customers cannot order the same last pieces. This applies only to products whose stock you have set.
+
+- Cancelling or deleting a new or confirmed order returns its pieces once. This can trigger restock alerts.
+- Cancelling or deleting a shipped or delivered order returns nothing, because the goods have left. If they come back, correct the quantity with `/stock`.
+- Reopening a cancelled order reserves its pieces again. If there are not enough, the order stays cancelled and the bot tells you.
+- Orders placed before this update, or before you first set a product's stock, reserved nothing and never change stock.
+
+`/stock SKU 20` sets the quantity **available for sale**. When counting your shelf, leave out pieces that belong to orders not yet shipped.
 
 From your private admin chat:
 
@@ -180,7 +187,7 @@ Alerts are delivered while `python bot.py` is running. The queue survives restar
 1. Run the offline tests from this folder. They use temporary files and a simulated Telegram API, without reading your real `.env`, changing your real catalog/database, or starting the bot:
 
    ```powershell
-   python -B -m unittest -v test_bot test_admin_panel test_basket test_post_edit test_channel_posts test_order_notes
+   python -B -m unittest -v test_bot test_admin_panel test_basket test_post_edit test_channel_posts test_order_notes test_whatsapp test_reservation
    ```
 
 2. Stop your running bot yourself with Ctrl+C, then start it yourself:
@@ -195,8 +202,8 @@ Alerts are delivered while `python bot.py` is running. The queue survives restar
 6. To test deletion, choose a disposable test order using the admin's `/orders`, then send `/delete NUMBER` with that order's number. Check that it is gone, the other orders kept their numbers, and each customer still sees only their own orders. Create another test order to verify it gets a new, never-used number. A customer trying `/delete NUMBER` must be refused.
 7. For restock testing, choose a test product and note its current `/stock SKU`. Set `/stock SKU 0`; from customer account A open its product link and tap **Notify me when available**. Leave account B unsubscribed. Set `/stock SKU 3` as admin and wait for delivery: only A should receive an alert. Setting stock to 4 afterward should not send another restock alert. Restore the actual quantity when finished.
 8. For arrivals, subscribe account A to `women` and B to `men` through `/notifications`. Import a new test product, then set `/category SKU women` and `/stock SKU 3`. Preview it first (no alert); publish it, or use `/announce SKU` to test without a channel post. Only A should receive the arrival alert. Repeating `/announce SKU` must not send it again. An All arrivals subscriber should receive one alert as well, even if also subscribed to women.
-9. Send `/notifications off` from A and test another matching product: A should receive nothing. Complete an order for a product with configured stock, then check `/stock SKU` as admin: the quantity must stay unchanged. Update it yourself when needed.
-10. As the main admin, open `/admin`. Complete a disposable test order from a customer account, then tap Confirmed, Shipped, Delivered, Cancelled, or Reopen on the latest admin order card. Verify the customer's `/orders` shows the new status and `/stock SKU` stays unchanged. Retry an old status button: it should show the current order without changing its status.
+9. Send `/notifications off` from A and test another matching product: A should receive nothing. Complete an order for a product with configured stock, then check `/stock SKU` as admin: the quantity must have dropped by the ordered amount.
+10. As the main admin, open `/admin`. Complete a disposable test order from a customer account, then tap Confirmed, Shipped, Delivered, Cancelled, or Reopen on the latest admin order card. Verify the customer's `/orders` shows the new status. Cancelling before shipping must return the pieces to `/stock SKU`. Retry an old status button: it should show the current order without changing its status.
 11. Open Products & stock, choose a test product, edit its name/price/description, and verify the catalog. Restore its real values afterward. Test `/cancel` during an edit. Check `/sales` and its Today/This month buttons against your saved orders.
 12. Test `/admin` from an ordinary customer account: access must be denied. To test team access, grant access to a trusted test account with `/team add ID`, verify operational access, then revoke it with `/team remove ID`. Previously sent admin buttons must stop working for that account. Teammates must not be able to grant access or permanently delete orders.
 

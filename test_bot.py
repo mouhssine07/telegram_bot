@@ -424,12 +424,12 @@ class NotificationTests(BotTestCase):
         self.text(999, "/stock p0001 0")
         self.callback(chat_id, "restock:p0001", 99)
 
-    def test_stock_is_manual_after_confirmation_and_order_deletion(self):
+    def test_stock_is_reserved_on_confirmation_and_returned_on_deletion(self):
         self.text(999, "/stock p0001 10")
         confirm_id = self.fill_form()
         self.callback(101, "confirm", confirm_id)
         self.assertEqual(self.db.execute("SELECT count(*) FROM orders").fetchone()[0], 1)
-        self.assertEqual(self.bot.shop.stock(self.db, "p0001"), 10)
+        self.assertEqual(self.bot.shop.stock(self.db, "p0001"), 0)
         self.text(999, "/delete 1")
         self.assertEqual(self.bot.shop.stock(self.db, "p0001"), 10)
 

@@ -9,9 +9,10 @@ import shop_updates as shop
 
 STATUSES = {"new": "🆕 جديد / إعادة فتح", "confirmed": "✅ مؤكد", "shipped": "🚚 تم الشحن",
             "delivered": "📦 تم التسليم", "cancelled": "❌ ملغى"}
+RELEASED = "released"
 PERIODS = {"all": "كل الفترات", "today": "اليوم", "month": "هذا الشهر"}
 FIELDS = {"name": "اسم المنتج", "price_dh": "السعر بالدرهم دون كسور", "description": "الوصف",
-          "stock": "المخزون المتاح (٠–٩٩٩٩٩٩)", "categories": "رموز الفئات مثل women collections (أو none للحذف)"}
+          "stock": "المخزون المتاح للبيع، من غير القطع المحجوزة فالطلبات (٠–٩٩٩٩٩٩)", "categories": "رموز الفئات مثل women collections (أو none للحذف)"}
 
 
 def init_schema(db):
@@ -29,6 +30,9 @@ def init_schema(db):
             db.execute("ALTER TABLE orders ADD COLUMN items_json TEXT")
         if "total_dh" not in columns:
             db.execute("ALTER TABLE orders ADD COLUMN total_dh INTEGER")
+        if "reserved_json" not in columns:
+            # NULL: order predates reservations. JSON object: pieces taken. RELEASED: pieces put back.
+            db.execute("ALTER TABLE orders ADD COLUMN reserved_json TEXT")
         for row in db.execute("SELECT id FROM orders WHERE admin_key IS NULL").fetchall():
             db.execute("UPDATE orders SET admin_key=? WHERE id=?", (uuid.uuid4().hex, row["id"]))
         db.execute("CREATE UNIQUE INDEX IF NOT EXISTS order_admin_key ON orders(admin_key)")
@@ -60,6 +64,16 @@ def item_summary(items):
 
 def order_total(order):
     return sum(item["price_dh"] * item["quantity"] for item in order_items(order))
+
+
+def release_order(db, order):
+    """Put an unshipped order's pieces back once; caller commits. Returns what was put back."""
+    if order["status"] not in ("new", "confirmed") or order["reserved_json"] in (None, RELEASED):
+        return {}
+    taken = json.loads(order["reserved_json"])
+    shop.return_stock(db, taken)
+    db.execute("UPDATE orders SET reserved_json=? WHERE id=?", (RELEASED, order["id"]))
+    return taken
 
 
 def is_owner(owner, chat_id):
@@ -104,7 +118,7 @@ class Panel:
 
     def home(self, chat_id):
         clear_editor(self.db, chat_id)
-        self.send(chat_id, "LuxeVista — لوحة الإدارة\nاختار القسم اللي بغيتي. المخزون كيتبدّل غير ملي كتبدّلو بيدك.", [
+        self.send(chat_id, "LuxeVista — لوحة الإدارة\nاختار القسم اللي بغيتي. القطع كيتحجزو ملي الزبون يأكد الطلب، وكيرجعو للمخزون إلا تلغى قبل الشحن.", [
             [("📋 الطلبات", "adm:orders:0:all"), ("🆕 الطلبات الجديدة", "adm:orders:0:new")],
             [("⌚ المنتجات والمخزون", "adm:products:0"), ("➕ إضافة منتج", "adm:add")],
             [("📊 إجمالي المبيعات", "adm:sales:all")],
@@ -131,17 +145,30 @@ class Panel:
             [("لوحة الإدارة", "adm:home")]])
 
     def change_status(self, chat_id, key, version, status):
-        with self.db:
-            order = self.db.execute("SELECT * FROM orders WHERE admin_key=?", (key,)).fetchone()
-            if order and order["status_version"] == version and order["status"] != status:
-                changed = self.db.execute("""UPDATE orders SET status=?, status_version=status_version+1
-                    WHERE admin_key=? AND status_version=?""", (status, key, version)).rowcount
+        stock_notice = ""
+        try:
+            with self.db:
+                order = self.db.execute("SELECT * FROM orders WHERE admin_key=?", (key,)).fetchone()
+                changed = bool(order) and order["status_version"] == version and order["status"] != status
                 if changed:
+                    if status == "cancelled":
+                        if release_order(self.db, order):
+                            stock_notice = "📦 القطع رجعو للمخزون.\n\n"
+                        elif order["status"] in ("shipped", "delivered") and json.loads(order["reserved_json"] or "{}"):
+                            stock_notice = "📦 الطلب كان خرج، داكشي علاش القطع ما رجعوش للمخزون. إلا رجعات ليك السلعة، بدّل المخزون بـ /stock.\n\n"
+                    elif order["reserved_json"] == RELEASED:
+                        taken = shop.take_stock(self.db, order_items(order))
+                        self.db.execute("UPDATE orders SET reserved_json=? WHERE id=?", (json.dumps(taken), order["id"]))
+                        if taken:
+                            stock_notice = "📦 القطع تحجزو من المخزون.\n\n"
+                    self.db.execute("""UPDATE orders SET status=?, status_version=status_version+1
+                        WHERE admin_key=?""", (status, key))
                     self.db.execute("""INSERT INTO order_status_history
                         (admin_key, actor_chat_id, old_status, new_status) VALUES (?, ?, ?, ?)""",
                                     (key, chat_id, order["status"], status))
-            else:
-                changed = False
+        except shop.OutOfStock as exc:
+            self.send(chat_id, f"الطلب #{order['id']} باقي ملغى. {exc}\nزيد المخزون بـ /stock وعاود جرّب.")
+            return
         if not order:
             self.send(chat_id, "هاد الطلب تحيد. كتب /admin باش تشوف الطلبات اللي باقيين.")
             return
@@ -160,7 +187,7 @@ class Panel:
             except RuntimeError:
                 notice = ("تبدلات الحالة، ولكن ما قدرناش نصيفطو التأكيد للزبون. "
                           "تاصل بالزبون مباشرة؛ الطلب باقي مؤكد.\n\n")
-        self.send(chat_id, notice
+        self.send(chat_id, notice + stock_notice
                   + self.order_message(current), order_buttons(self.db, current))
 
     def confirm_order(self, chat_id, parts):

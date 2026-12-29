@@ -74,15 +74,45 @@ def stock(db, sku):
     return row[0] if row else None
 
 
+def write_stock(db, sku, quantity):
+    """Caller commits, so stock changes stay atomic with the order that caused them."""
+    old = stock(db, sku)
+    db.execute("INSERT OR IGNORE INTO notification_skus VALUES (?)", (sku,))
+    db.execute("INSERT INTO inventory VALUES (?, ?) ON CONFLICT(sku) DO UPDATE SET quantity=excluded.quantity",
+               (sku, quantity))
+    if old == 0 and quantity > 0:
+        db.execute("""INSERT OR IGNORE INTO notification_jobs(chat_id, sku, kind, request_id)
+            SELECT chat_id, sku, 'restock', id FROM restock_requests WHERE sku=?""", (sku,))
+
+
 def set_stock(db, sku, quantity):
     with db:
-        old = stock(db, sku)
-        db.execute("INSERT OR IGNORE INTO notification_skus VALUES (?)", (sku,))
-        db.execute("INSERT INTO inventory VALUES (?, ?) ON CONFLICT(sku) DO UPDATE SET quantity=excluded.quantity",
-                   (sku, quantity))
-        if old == 0 and quantity > 0:
-            db.execute("""INSERT OR IGNORE INTO notification_jobs(chat_id, sku, kind, request_id)
-                SELECT chat_id, sku, 'restock', id FROM restock_requests WHERE sku=?""", (sku,))
+        write_stock(db, sku, quantity)
+
+
+class OutOfStock(RuntimeError):
+    def __init__(self, sku, available):
+        super().__init__(f"المخزون ديال {sku} ما كافيش: باقي {available}.")
+
+
+def take_stock(db, items):
+    """Reserve ordered pieces; caller commits. Untracked products are not reserved."""
+    taken = {}
+    for item in items:
+        available = stock(db, item["sku"])
+        if available is None:
+            continue
+        if available < item["quantity"]:
+            raise OutOfStock(item["sku"], available)
+        write_stock(db, item["sku"], available - item["quantity"])
+        taken[item["sku"]] = item["quantity"]
+    return taken
+
+
+def return_stock(db, taken):
+    """Put reserved pieces back; caller commits."""
+    for sku, quantity in taken.items():
+        write_stock(db, sku, (stock(db, sku) or 0) + quantity)
 
 
 def topics(db):
@@ -192,10 +222,10 @@ def admin_command(db, products, chat_id, command, send):
     if action == "/stock":
         if len(parts) == 2:
             quantity = stock(db, sku)
-            send(chat_id, f"{sku}: " + (f"{quantity} قطعة متاحة." if quantity is not None else "المخزون ما متحددش. صيفط /stock ومن بعد رمز المنتج والكمية."))
+            send(chat_id, f"{sku}: " + (f"{quantity} قطعة متاحة للبيع، من غير القطع المحجوزة فالطلبات." if quantity is not None else "المخزون ما متحددش. صيفط /stock ومن بعد رمز المنتج والكمية."))
         elif len(parts) == 3 and re.fullmatch(r"[0-9]{1,6}", parts[2]):
             set_stock(db, sku, int(parts[2]))
-            send(chat_id, f"مخزون {sku}: {int(parts[2])}. أُضيفت تنبيهات التوفر المستحقة تلقائيًا إلى قائمة الإرسال.")
+            send(chat_id, f"المتاح للبيع من {sku}: {int(parts[2])}، من غير القطع المحجوزة فالطلبات. أُضيفت تنبيهات التوفر المستحقة تلقائيًا إلى قائمة الإرسال.")
         else:
             send(chat_id, "أرسل /stock ثم رمز المنتج ثم الكمية (عدد صحيح من ٠ إلى ٩٩٩٩٩٩) لتحديد إجمالي المخزون.")
     elif action == "/category":

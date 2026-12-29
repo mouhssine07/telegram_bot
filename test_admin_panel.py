@@ -130,7 +130,7 @@ class AdminPanelTests(BotTestCase):
         self.callback(999, action, 50)
         self.assertEqual([tuple(row) for row in self.db.execute("SELECT id, status FROM orders")], [(2, "new")])
 
-    def test_status_history_idempotency_stale_buttons_and_manual_stock(self):
+    def test_status_history_idempotency_stale_buttons_and_legacy_order_stock(self):
         self.insert_order(101, "Customer X")
         self.text(999, "/stock p0001 5")
         old_cancel = self.status_button(1, "cancelled")

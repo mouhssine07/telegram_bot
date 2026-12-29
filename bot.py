@@ -811,11 +811,12 @@ def confirm_basket(chat_id, data, products, db):
     with db:
         cursor = db.execute("""INSERT INTO orders
             (chat_id, sku, product_name, unit_price_dh, quantity, customer_name, phone,
-             city, address, source, admin_key, items_json, total_dh)
-            VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+             city, address, source, admin_key, items_json, total_dh, reserved_json)
+            VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (chat_id, items[0]["sku"], "Mixed basket", quantity, data["name"], data["phone"],
              data["city"], data["address"], ", ".join(dict.fromkeys(item["source"] for item in items)),
-             admin.uuid.uuid4().hex, json.dumps(items, ensure_ascii=False), total))
+             admin.uuid.uuid4().hex, json.dumps(items, ensure_ascii=False), total,
+             json.dumps(shop.take_stock(db, items))))
         db.execute("DELETE FROM basket_items WHERE chat_id=?", (chat_id,))
         db.execute("DELETE FROM sessions WHERE chat_id=?", (chat_id,))
         db.executemany("INSERT OR IGNORE INTO retired_order_skus VALUES (?)", ((item["sku"],) for item in items))
@@ -1228,6 +1229,8 @@ def delete_order(chat_id: int, command: str, db: sqlite3.Connection) -> None:
         return
     order_id = int(parts[1])
     with db:
+        order = db.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone()
+        returned = admin.release_order(db, order) if order else {}
         # Keep the SKU reserved even when its last saved order is removed.
         db.execute("INSERT OR IGNORE INTO retired_order_skus (sku) SELECT sku FROM orders WHERE id=?",
                    (order_id,))
@@ -1236,7 +1239,8 @@ def delete_order(chat_id: int, command: str, db: sqlite3.Connection) -> None:
     if not removed:
         send(chat_id, f"الطلب #{order_id} غير موجود. تحقق من رقمه عبر /orders.")
         return
-    send(chat_id, f"تم حذف الطلب #{order_id} نهائيًا. أرقام باقي الطلبات ما تبدلاتش.")
+    send(chat_id, f"تم حذف الطلب #{order_id} نهائيًا. أرقام باقي الطلبات ما تبدلاتش."
+         + ("\n📦 القطع رجعو للمخزون." if returned else ""))
 
 
 def show_orders(chat_id: int, command: str, db: sqlite3.Connection) -> None:
@@ -1388,11 +1392,12 @@ def handle_callback(callback: dict, products: dict, db: sqlite3.Connection) -> N
     with db:
         cursor = db.execute("""INSERT INTO orders
             (chat_id, sku, product_name, unit_price_dh, quantity,
-             customer_name, phone, city, address, source, admin_key, description, note_audio_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+             customer_name, phone, city, address, source, admin_key, description, note_audio_json, reserved_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (chat_id, p["sku"], p["name"], p["price_dh"], data["quantity"],
              data["name"], data["phone"], data["city"], data["address"], data["source"], admin.uuid.uuid4().hex,
-             data.get("description", ""), json.dumps(data["note_audio"]) if data.get("note_audio") else None))
+             data.get("description", ""), json.dumps(data["note_audio"]) if data.get("note_audio") else None,
+             json.dumps(shop.take_stock(db, [{"sku": p["sku"], "quantity": data["quantity"]}]))))
         db.execute("DELETE FROM sessions WHERE chat_id=?", (chat_id,))
     order = db.execute("SELECT * FROM orders WHERE id=?", (cursor.lastrowid,)).fetchone()
     try:

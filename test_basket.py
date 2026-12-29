@@ -81,7 +81,7 @@ class BasketTests(BotTestCase):
         self.assertEqual(len(self.bot.basket_rows(self.db, 101)), 3)
         self.bot.shop.set_stock(self.db, 'p0002', 3)
         self.callback(101, 'confirm', review)
-        self.assertEqual(self.bot.shop.stock(self.db, 'p0002'), 3)
+        self.assertEqual(self.bot.shop.stock(self.db, 'p0002'), 0)
 
     def test_changed_price_requires_fresh_confirmation_and_saved_price_is_stable(self):
         self.fill_basket()
